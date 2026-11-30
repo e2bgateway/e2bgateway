@@ -61,8 +61,11 @@ type TieredCache[T any] struct {
 	sf      singleflight.Group
 
 	// Per-key generations block fills from loads that predate an invalidation.
+	// epoch changes on every map clear so captured generations never collide
+	// with post-clear ones.
 	genMu  sync.Mutex
 	gens   map[string]uint64
+	epoch  uint64
 	genCap int
 
 	mu       sync.Mutex
@@ -93,16 +96,22 @@ func NewTiered[T any](opts TieredOptions) *TieredCache[T] {
 func (tc *TieredCache[T]) gen(key string) uint64 {
 	tc.genMu.Lock()
 	defer tc.genMu.Unlock()
-	return tc.gens[key]
+	return tc.genLocked(key)
+}
+
+// genLocked returns epoch<<32 | gens[key]; caller holds genMu.
+func (tc *TieredCache[T]) genLocked(key string) uint64 {
+	return tc.epoch<<32 | tc.gens[key]
 }
 
 // bumpGen blocks in-flight fills for key. Clearing the map at genCap bounds
-// memory but briefly resets protection (staleness then bounded by TTL).
+// memory; bumping epoch keeps captured generations distinct across clears.
 func (tc *TieredCache[T]) bumpGen(key string) {
 	tc.genMu.Lock()
 	defer tc.genMu.Unlock()
 	if len(tc.gens) >= tc.genCap {
 		tc.gens = make(map[string]uint64)
+		tc.epoch++
 	}
 	tc.gens[key]++
 }
@@ -122,10 +131,12 @@ func (tc *TieredCache[T]) GetOrLoad(ctx context.Context, key string, ttl time.Du
 			if err := json.Unmarshal([]byte(raw), &v); err != nil {
 				tc.warn("decode", fmt.Errorf("key %q: %w", key, err))
 			} else {
-				// Skip the backfill if an invalidation landed during the read.
-				if tc.gen(key) == g {
+				// Check+set under genMu so an invalidation cannot interleave.
+				tc.genMu.Lock()
+				if tc.genLocked(key) == g {
 					tc.l1.SetWithTTL(key, v, ttl)
 				}
+				tc.genMu.Unlock()
 				metrics.RecordCache(tc.name, "l2_hit")
 				return v, nil
 			}
@@ -140,10 +151,13 @@ func (tc *TieredCache[T]) GetOrLoad(ctx context.Context, key string, ttl time.Du
 		if loadErr != nil {
 			return nil, loadErr
 		}
-		// Skip the fill if the key was invalidated or overwritten during the load.
-		if tc.gen(key) == g {
+		// Check+fill under genMu linearizes with invalidations; fill's L2
+		// write is bounded by tc.timeout, so the lock hold is bounded too.
+		tc.genMu.Lock()
+		if tc.genLocked(key) == g {
 			tc.fill(context.WithoutCancel(ctx), key, val, ttl)
 		}
+		tc.genMu.Unlock()
 		return val, nil
 	})
 	select {

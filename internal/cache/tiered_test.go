@@ -429,6 +429,106 @@ func TestTiered_PostInvalidationReadStartsFreshFlight(t *testing.T) {
 	}
 }
 
+// blockingSetClient signals when the first SET starts and holds it until
+// released, freezing a fill mid-write.
+type blockingSetClient struct {
+	RedisCacheClient
+	setStarted chan struct{}
+	releaseSet chan struct{}
+	once       sync.Once
+}
+
+func (c *blockingSetClient) Set(ctx context.Context, key string, value any, expiration time.Duration) error {
+	c.once.Do(func() { close(c.setStarted) })
+	<-c.releaseSet
+	return c.RedisCacheClient.Set(ctx, key, value, expiration)
+}
+
+// An invalidation landing while a fill's L2 SET is in progress must wait for
+// the fill (genMu) and then delete both tiers — never interleave with it.
+func TestTiered_InvalidateWaitsForInFlightFill(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	blocker := &blockingSetClient{
+		RedisCacheClient: WrapRedisClient(client),
+		setStarted:       make(chan struct{}),
+		releaseSet:       make(chan struct{}),
+	}
+	c := NewTiered[string](TieredOptions{
+		Name: "test", L1MaxSize: 100, L1TTL: time.Minute,
+		L2: NewRedisCache(blocker, "test", time.Minute),
+	})
+	ctx := context.Background()
+	loaderDone := make(chan struct{})
+	go func() {
+		defer close(loaderDone)
+		v, err := c.GetOrLoad(ctx, "k", time.Minute, strLoader("stale", nil))
+		assert.NoError(t, err)
+		assert.Equal(t, "stale", v)
+	}()
+	<-blocker.setStarted // fill in progress, holding genMu
+
+	invDone := make(chan struct{})
+	go func() { c.Invalidate(ctx, "k"); close(invDone) }()
+	select {
+	case <-invDone:
+		t.Fatal("Invalidate completed while the fill held genMu")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(blocker.releaseSet)
+	<-invDone
+	<-loaderDone
+
+	_, ok := c.l1.Get("k")
+	assert.False(t, ok, "L1 repopulated after invalidation")
+	_, hit, err := c.l2.Get(ctx, "k")
+	require.NoError(t, err)
+	assert.False(t, hit, "L2 repopulated after invalidation")
+}
+
+// Clearing gens at genCap must not reset a key's generation to the value an
+// active load captured: the epoch bump keeps them distinct.
+func TestTiered_MapClearDoesNotResetCapturedGeneration(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	c := NewTiered[string](TieredOptions{
+		Name: "test", L1MaxSize: 1, L1TTL: time.Minute, // genCap = 2
+		L2: NewRedisCache(WrapRedisClient(client), "test", time.Minute),
+	})
+	ctx := context.Background()
+	c.bumpGen("k") // gens[k]=1; the load below captures generation 1
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	loader := func(context.Context) (string, error) {
+		close(started)
+		<-release
+		return "stale", nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		v, err := c.GetOrLoad(ctx, "k", time.Minute, loader)
+		assert.NoError(t, err)
+		assert.Equal(t, "stale", v)
+	}()
+	<-started // generation captured
+
+	c.bumpGen("filler")    // fills gens to genCap
+	c.bumpGen("filler")    // forces the map clear
+	c.Invalidate(ctx, "k") // gens[k] back to 1 — equal to captured without epoch
+	close(release)
+	<-done
+
+	_, ok := c.l1.Get("k")
+	assert.False(t, ok, "L1 repopulated after map clear + invalidation")
+	_, hit, err := c.l2.Get(ctx, "k")
+	require.NoError(t, err)
+	assert.False(t, hit, "L2 repopulated after map clear + invalidation")
+}
+
 func TestTiered_L1OnlyMode(t *testing.T) {
 	tc := NewTiered[string](TieredOptions{Name: "test", L1MaxSize: 10, L1TTL: time.Minute})
 	var calls atomic.Int64
