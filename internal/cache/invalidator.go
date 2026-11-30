@@ -29,6 +29,10 @@ import (
 	"github.com/e2bgateway/e2bgateway/internal/metrics"
 )
 
+// SubscribeAckTimeout bounds the wait for the SUBSCRIBE ack; a cancel-only
+// ctx cannot interrupt a pending socket read. Var so tests can shorten it.
+var SubscribeAckTimeout = 5 * time.Second
+
 // invalidateMsg is the Pub/Sub payload. It carries only names/keys, never
 // cached values. Sender lets each replica skip its own broadcasts.
 type invalidateMsg struct {
@@ -100,7 +104,10 @@ func (inv *Invalidator) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		sub := inv.client.Subscribe(ctx, inv.channel)
 		// Ping never reads a reply; only the subscribe ack proves the subscription.
-		msg, err := sub.Receive(ctx)
+		// Bounded: a Redis that accepts TCP but never acks would hang Run forever.
+		ackCtx, cancelAck := context.WithTimeout(ctx, SubscribeAckTimeout)
+		msg, err := sub.Receive(ackCtx)
+		cancelAck()
 		if err != nil {
 			_ = sub.Close()
 			if ctx.Err() != nil {

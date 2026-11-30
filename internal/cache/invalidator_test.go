@@ -15,6 +15,7 @@
 package cache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -168,6 +169,95 @@ func TestInvalidator_ReadyClosesAfterStartupConnectionFailure(t *testing.T) {
 			return false
 		}
 	}, 5*time.Second, 50*time.Millisecond, "Ready() not closed after first delivered message")
+}
+
+// A Redis that completes the handshake but never acks SUBSCRIBE must not
+// hang Run: the ack read times out, Run retries, and cancel exits promptly.
+func TestInvalidator_WithheldSubscribeAckDoesNotHangRun(t *testing.T) {
+	oldTimeout := SubscribeAckTimeout
+	SubscribeAckTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { SubscribeAckTimeout = oldTimeout })
+
+	mr := miniredis.RunT(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	var conns atomic.Int64
+	go func() {
+		for {
+			c, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			conns.Add(1)
+			up, dialErr := net.Dial("tcp", mr.Addr())
+			if dialErr != nil {
+				_ = c.Close()
+				continue
+			}
+			// Forward the handshake; withhold replies once SUBSCRIBE is sent.
+			var withheld atomic.Bool
+			go func() {
+				defer func() { _ = up.Close() }()
+				buf := make([]byte, 4096)
+				for {
+					n, readErr := c.Read(buf)
+					if n > 0 {
+						if bytes.Contains(bytes.ToLower(buf[:n]), []byte("subscribe")) {
+							withheld.Store(true)
+						}
+						if _, wErr := up.Write(buf[:n]); wErr != nil {
+							return
+						}
+					}
+					if readErr != nil {
+						return
+					}
+				}
+			}()
+			go func() {
+				defer func() { _ = c.Close() }()
+				buf := make([]byte, 4096)
+				for {
+					n, readErr := up.Read(buf)
+					if n > 0 && !withheld.Load() {
+						if _, wErr := c.Write(buf[:n]); wErr != nil {
+							return
+						}
+					}
+					if readErr != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	client := redis.NewClient(&redis.Options{
+		Addr:                  ln.Addr().String(),
+		MaxRetries:            -1,
+		ContextTimeoutEnabled: true, // deadline must reach the socket read
+	})
+	t.Cleanup(func() { _ = client.Close() })
+	inv := NewInvalidator(client, "test:invalidate")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done := make(chan struct{})
+	go func() { inv.Run(ctx); close(done) }()
+
+	// A second connection proves the ack read timed out and Run retried.
+	require.Eventually(t, func() bool { return conns.Load() >= 2 }, 3*time.Second, 10*time.Millisecond)
+	select {
+	case <-inv.Ready():
+		t.Fatal("Ready closed without a subscription ack")
+	default:
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Run did not exit promptly on cancel")
+	}
 }
 
 func TestInvalidator_UnknownCacheIgnored(t *testing.T) {

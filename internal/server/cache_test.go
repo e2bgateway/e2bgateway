@@ -15,6 +15,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/e2bgateway/e2bgateway/internal/api/dto"
+	"github.com/e2bgateway/e2bgateway/internal/cache"
 	"github.com/e2bgateway/e2bgateway/internal/config"
 )
 
@@ -126,6 +128,100 @@ func TestInitCaches_SubscriptionNotReadyDegradesToPassThrough(t *testing.T) {
 	assert.Nil(t, s.cacheDone)
 	assert.Nil(t, s.cacheRedisClient)
 	assert.NotNil(t, s.healthCache) // L1-only, no cross-replica semantics
+}
+
+// A Redis that completes the handshake but never acks SUBSCRIBE must not
+// hang initCaches: the ack read is bounded, so the ready-timeout fallback
+// still degrades to pass-through within the bound.
+func TestInitCaches_WithheldSubscribeAckDegradesToPassThrough(t *testing.T) {
+	oldReady := cacheReadyTimeout
+	cacheReadyTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { cacheReadyTimeout = oldReady })
+	oldAck := cache.SubscribeAckTimeout
+	cache.SubscribeAckTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { cache.SubscribeAckTimeout = oldAck })
+
+	mr := miniredis.RunT(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	var conns atomic.Int64
+	go func() {
+		for {
+			c, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			if conns.Add(1) > 1 {
+				// Pub/Sub dial: forward the handshake, then withhold replies
+				// once SUBSCRIBE is sent so the ack never arrives.
+				up, dialErr := net.Dial("tcp", mr.Addr())
+				if dialErr != nil {
+					_ = c.Close()
+					continue
+				}
+				var withheld atomic.Bool
+				go func() {
+					defer func() { _ = up.Close() }()
+					buf := make([]byte, 4096)
+					for {
+						n, readErr := c.Read(buf)
+						if n > 0 {
+							if bytes.Contains(bytes.ToLower(buf[:n]), []byte("subscribe")) {
+								withheld.Store(true)
+							}
+							if _, wErr := up.Write(buf[:n]); wErr != nil {
+								return
+							}
+						}
+						if readErr != nil {
+							return
+						}
+					}
+				}()
+				go func() {
+					defer func() { _ = c.Close() }()
+					buf := make([]byte, 4096)
+					for {
+						n, readErr := up.Read(buf)
+						if n > 0 && !withheld.Load() {
+							if _, wErr := c.Write(buf[:n]); wErr != nil {
+								return
+							}
+						}
+						if readErr != nil {
+							return
+						}
+					}
+				}()
+				continue
+			}
+			up, dialErr := net.Dial("tcp", mr.Addr()) // startup Ping only
+			if dialErr != nil {
+				_ = c.Close()
+				continue
+			}
+			go func() { _, _ = io.Copy(c, up); _ = c.Close() }()
+			go func() { _, _ = io.Copy(up, c); _ = up.Close() }()
+		}
+	}()
+	cfg := tieredTestConfig()
+	cfg.Cache.Tiered.L2.Address = ln.Addr().String()
+	s := &Server{cfg: cfg}
+
+	done := make(chan error, 1)
+	go func() { done <- s.initCaches() }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("initCaches hung on a never-acknowledged subscription")
+	}
+	assert.Nil(t, s.sandboxCache)
+	assert.Nil(t, s.templateCache)
+	assert.Nil(t, s.invalidator)
+	assert.Nil(t, s.cacheDone)
+	assert.NotNil(t, s.healthCache)
 }
 
 // A stalled L2 connection must be bounded by cache.tiered.l2.timeout, not
