@@ -46,6 +46,7 @@ type TieredOptions struct {
 	L1TTL       time.Duration
 	L2          *RedisCache
 	Timeout     time.Duration // per-L2-operation timeout, default 200ms
+	LoadTimeout time.Duration // deadline for the detached load, default 10s
 	Invalidator Broadcaster   // nil => no cross-replica broadcast
 }
 
@@ -53,12 +54,13 @@ type TieredOptions struct {
 // write-through writes and Pub/Sub cross-replica invalidation. Any L2
 // failure degrades to L1 + backend load; it never fails a request.
 type TieredCache[T any] struct {
-	name    string
-	l1      *Cache
-	l2      *RedisCache
-	timeout time.Duration
-	inv     Broadcaster
-	sf      singleflight.Group
+	name        string
+	l1          *Cache
+	l2          *RedisCache
+	timeout     time.Duration
+	loadTimeout time.Duration
+	inv         Broadcaster
+	sf          singleflight.Group
 
 	// Per-key generations block fills from loads that predate an invalidation.
 	// epoch changes on every map clear so captured generations never collide
@@ -77,18 +79,22 @@ func NewTiered[T any](opts TieredOptions) *TieredCache[T] {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 200 * time.Millisecond
 	}
+	if opts.LoadTimeout <= 0 {
+		opts.LoadTimeout = 10 * time.Second
+	}
 	l1Size := opts.L1MaxSize
 	if l1Size <= 0 {
 		l1Size = 1000 // matches cache.New's default
 	}
 	return &TieredCache[T]{
-		name:    opts.Name,
-		l1:      New(opts.L1MaxSize, opts.L1TTL),
-		l2:      opts.L2,
-		timeout: opts.Timeout,
-		inv:     opts.Invalidator,
-		gens:    make(map[string]uint64),
-		genCap:  2 * l1Size,
+		name:        opts.Name,
+		l1:          New(opts.L1MaxSize, opts.L1TTL),
+		l2:          opts.L2,
+		timeout:     opts.Timeout,
+		loadTimeout: opts.LoadTimeout,
+		inv:         opts.Invalidator,
+		gens:        make(map[string]uint64),
+		genCap:      2 * l1Size,
 	}
 }
 
@@ -146,8 +152,10 @@ func (tc *TieredCache[T]) GetOrLoad(ctx context.Context, key string, ttl time.Du
 	ch := tc.sf.DoChan(key, func() (any, error) {
 		g := tc.gen(key)
 		// Detached so one disconnecting caller cannot fail coalesced waiters;
-		// adapter client timeouts bound the load.
-		val, loadErr := load(context.WithoutCancel(ctx))
+		// loadTimeout bounds the load even when the adapter sets no deadline.
+		loadCtx, cancelLoad := context.WithTimeout(context.WithoutCancel(ctx), tc.loadTimeout)
+		defer cancelLoad()
+		val, loadErr := load(loadCtx)
 		if loadErr != nil {
 			return nil, loadErr
 		}

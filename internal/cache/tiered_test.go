@@ -529,6 +529,44 @@ func TestTiered_MapClearDoesNotResetCapturedGeneration(t *testing.T) {
 	assert.False(t, hit, "L2 repopulated after map clear + invalidation")
 }
 
+// A stalled load must be bounded by LoadTimeout even though the caller ctx
+// has no deadline, and the next read must start a fresh flight.
+func TestTiered_LoadTimeoutBoundsStalledLoad(t *testing.T) {
+	assert.Equal(t, 10*time.Second, NewTiered[string](TieredOptions{Name: "test"}).loadTimeout)
+
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	c := NewTiered[string](TieredOptions{
+		Name: "test", L1MaxSize: 100, L1TTL: time.Minute,
+		L2:          NewRedisCache(WrapRedisClient(client), "test", time.Minute),
+		LoadTimeout: 50 * time.Millisecond,
+	})
+	ctx := context.Background()
+	stalled := func(ctx context.Context) (string, error) {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+			return "stale", nil
+		}
+	}
+	start := time.Now()
+	_, err := c.GetOrLoad(ctx, "k", time.Minute, stalled)
+	elapsed := time.Since(start)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, elapsed, 150*time.Millisecond, "stalled load not bounded by LoadTimeout")
+
+	var calls atomic.Int64
+	start = time.Now()
+	v, err := c.GetOrLoad(ctx, "k", time.Minute, strLoader("fresh", &calls))
+	elapsed = time.Since(start)
+	require.NoError(t, err)
+	assert.Equal(t, "fresh", v)
+	assert.Equal(t, int64(1), calls.Load())
+	assert.Less(t, elapsed, 150*time.Millisecond, "next read stuck behind the stalled flight")
+}
+
 func TestTiered_L1OnlyMode(t *testing.T) {
 	tc := NewTiered[string](TieredOptions{Name: "test", L1MaxSize: 10, L1TTL: time.Minute})
 	var calls atomic.Int64
