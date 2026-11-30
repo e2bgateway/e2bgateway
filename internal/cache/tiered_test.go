@@ -373,6 +373,62 @@ func TestTiered_SetDuringLoadNotOverwritten(t *testing.T) {
 	assert.JSONEq(t, `"fresh"`, raw)
 }
 
+// A request arriving after an invalidation must start a fresh flight, not
+// join one that loaded the pre-invalidation value.
+func TestTiered_PostInvalidationReadStartsFreshFlight(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		interrupt func(*TieredCache[string], context.Context)
+	}{
+		{"local Invalidate", func(c *TieredCache[string], ctx context.Context) { c.Invalidate(ctx, "k") }},
+		{"remote OnRemoteInvalidate", func(c *TieredCache[string], _ context.Context) { c.OnRemoteInvalidate("k") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mr := miniredis.RunT(t)
+			c := newTieredForTest[string](t, mr, "test")
+			ctx := context.Background()
+			started := make(chan struct{})
+			release := make(chan struct{})
+			loader1 := func(context.Context) (string, error) {
+				close(started)
+				<-release
+				return "stale", nil
+			}
+			type result struct {
+				v   string
+				err error
+			}
+			caller1 := make(chan result, 1)
+			go func() {
+				v, err := c.GetOrLoad(ctx, "k", time.Minute, loader1)
+				caller1 <- result{v, err}
+			}()
+			<-started
+			tc.interrupt(c, ctx)
+
+			var calls atomic.Int64
+			caller2 := make(chan result, 1)
+			go func() {
+				v, err := c.GetOrLoad(ctx, "k", time.Minute, strLoader("fresh", &calls))
+				caller2 <- result{v, err}
+			}()
+			select {
+			case res := <-caller2:
+				require.NoError(t, res.err)
+				assert.Equal(t, "fresh", res.v)
+			case <-time.After(time.Second):
+				t.Fatal("post-invalidation read joined the stale in-flight load")
+			}
+			assert.Equal(t, int64(1), calls.Load())
+
+			close(release)
+			res := <-caller1
+			require.NoError(t, res.err)
+			assert.Equal(t, "stale", res.v) // pre-invalidation caller keeps its own result
+		})
+	}
+}
+
 func TestTiered_L1OnlyMode(t *testing.T) {
 	tc := NewTiered[string](TieredOptions{Name: "test", L1MaxSize: 10, L1TTL: time.Minute})
 	var calls atomic.Int64

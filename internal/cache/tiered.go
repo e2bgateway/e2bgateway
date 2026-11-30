@@ -168,6 +168,8 @@ func (tc *TieredCache[T]) Set(ctx context.Context, key string, val T, ttl time.D
 // Invalidate removes the key from both tiers and broadcasts the removal.
 func (tc *TieredCache[T]) Invalidate(ctx context.Context, key string) {
 	tc.bumpGen(key)
+	// New reads must not join a flight that started before this invalidation.
+	tc.sf.Forget(key)
 	if tc.l2 != nil {
 		cctx, cancel := context.WithTimeout(ctx, tc.timeout)
 		err := tc.l2.Delete(cctx, key)
@@ -185,6 +187,7 @@ func (tc *TieredCache[T]) Invalidate(ctx context.Context, key string) {
 // Registered with Invalidator.Register under the cache's Name.
 func (tc *TieredCache[T]) OnRemoteInvalidate(key string) {
 	tc.bumpGen(key)
+	tc.sf.Forget(key) // post-invalidation reads must start a fresh flight
 	tc.l1.Delete(key)
 	metrics.RecordCache(tc.name, "invalidation")
 }
