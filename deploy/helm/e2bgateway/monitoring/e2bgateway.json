@@ -283,8 +283,8 @@
     },
     {
       "id": 7,
-      "title": "Warm Pool hit ratio",
-      "description": "Fraction of eligible acquisition attempts that hit a warm pool.",
+      "title": "Warm Pool routing hit ratio",
+      "description": "Fraction of non-bypass attempts recorded as a warm pool hit. Agent Sandbox records a hit when a route matches, before sandbox creation. OpenSandbox records a hit when the pool returns a sandbox ID.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",

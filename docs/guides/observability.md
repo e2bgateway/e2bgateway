@@ -30,7 +30,7 @@ helm upgrade --install e2bgateway ./deploy/helm/e2bgateway \
 
 The ServiceMonitor selects the release's Service and scrapes its `http` port. Keep `config.observability.metrics.path` at `/metrics` for the built-in authentication and rate-limit exemptions. Restrict access to the metrics endpoint at the network or ingress layer.
 
-Verify the gateway target is **UP** in Prometheus. Open the **E2BGateway (namespace/release)** dashboard in Grafana, choose the Prometheus data source, and select the gateway scrape job. Send sandbox requests and wait for two or more scrapes so rate and latency panels have enough samples. envd and Warm Pool panels populate when their respective paths get traffic. Warm Pool hit ratio excludes requests that intentionally bypass the pool.
+Verify the gateway target is **UP** in Prometheus. Open the **E2BGateway (namespace/release)** dashboard in Grafana, choose the Prometheus data source, and select the gateway scrape job. Send sandbox requests and wait for two or more scrapes so rate and latency panels have enough samples. envd and Warm Pool panels populate when their respective paths get traffic. The Warm Pool routing hit ratio excludes requests that intentionally bypass the pool. Agent Sandbox counts a hit when the template matches an explicit warm pool route, before sandbox creation. OpenSandbox counts a hit when the pool returns a sandbox ID.
 
 ![E2BGateway Grafana dashboard with traffic from the mock backend](images/e2bgateway-grafana.png)
 
@@ -51,7 +51,7 @@ The metric names in this table omit the `e2bgw_` prefix. Histograms also expose 
 | `envd_proxy_duration_seconds` | Histogram | `backend` | Time spent serving envd proxy responses. |
 | `access_token_validation_failures_total` | Counter | `backend`, `reason` | envd token rejections for missing or invalid credentials. |
 | `rate_limit_rejections_total` | Counter | — | Requests denied by the gateway rate limiter. |
-| `warm_pool_acquire_total` | Counter | `backend`, `result` | Warm Pool acquisition outcome (`hit`, `miss`, `fallback`, `bypass`). |
+| `warm_pool_acquire_total` | Counter | `backend`, `result` | Warm pool routing or acquisition outcome (`hit`, `miss`, `fallback`, `bypass`). The meaning of `hit` depends on the backend. |
 | `tls_certificate_reloads_total` | Counter | `result` | Hot reload attempts (`success`, `failure`). |
 | `tls_certificate_expiry_timestamp_seconds` | Gauge | — | Served HTTPS certificate expiry as a Unix timestamp. Appears after a certificate is loaded. |
 | `session_store_redis_up` | Gauge | — | Redis session-store connectivity observed on each scrape (1 reachable, 0 unreachable). Exported for the Redis session store. |
