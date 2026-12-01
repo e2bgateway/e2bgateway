@@ -1,0 +1,13 @@
+{{- if and .Values.config.observability.metrics.enabled .Values.monitoring.prometheusRule.enabled }}
+{{- $name := include "e2bgateway.fullname" . }}
+{{- $prefix := include "e2bgateway.metricsPrefix" . }}
+{{- $scope := printf "namespace=%q,service=%q" .Release.Namespace $name }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- merge (include "e2bgateway.labels" . | fromYaml) .Values.monitoring.prometheusRule.labels | toYaml | nindent 4 }}
+spec:
+  {{- .Files.Get "monitoring/alerts.yaml" | replace "e2bgw_" (printf "%s_" $prefix) | replace "__SCOPE__" $scope | replace "__GROUP__" (printf "%s.%s" .Release.Namespace $name) | nindent 2 }}
+{{- end }}

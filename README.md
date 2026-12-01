@@ -153,6 +153,8 @@ The JavaScript SDK (Node.js) ignores the OS trust store by default — set `NODE
 
 ## Documentation
 
+For monitoring setup, alerts, and tracing, see the [observability guide](docs/guides/observability.md).
+
 - [Architecture Design](docs/design/README.md)
 - [Getting Started Guide](docs/guides/getting-started.md)
 - [Backend Setup](docs/guides/backend-setup.md)

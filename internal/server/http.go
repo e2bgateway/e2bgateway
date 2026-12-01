@@ -139,21 +139,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// Initialize routing
 	s.routeMgr = routing.NewRouter(cfg.Routing, s.registry)
 
-	// Initialize process-global metrics recorder (no-op when disabled).
-	metrics.Init(cfg.Observability.Metrics, metrics.Sources{
-		SandboxCounts: func() map[string]int {
-			if sb := s.registry.SandboxBackend(); sb != nil {
-				return sb.CountByBackend()
-			}
-			return nil
-		},
-		BackendHealth: func() map[string]bool {
-			if s.routeMgr != nil {
-				return s.routeMgr.GetHealthStatus()
-			}
-			return nil
-		},
-	})
+	s.initMetrics()
 
 	// metrics helpers are no-ops before Init, so the initial load above
 	// could not export the expiry gauge: publish it now so the gauge exists
@@ -196,6 +182,29 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	}
 
 	return s, nil
+}
+
+func (s *Server) initMetrics() {
+	// Initialize process-global metrics recorder (no-op when disabled).
+	var redisUp func() bool
+	if probe, ok := s.sessionStore.(interface{ Healthy() bool }); ok {
+		redisUp = probe.Healthy
+	}
+	metrics.Init(s.cfg.Observability.Metrics, metrics.Sources{
+		SessionStoreRedisUp: redisUp,
+		SandboxCounts: func() map[string]int {
+			if sb := s.registry.SandboxBackend(); sb != nil {
+				return sb.CountByBackend()
+			}
+			return nil
+		},
+		BackendHealth: func() map[string]bool {
+			if s.routeMgr != nil {
+				return s.routeMgr.GetHealthStatus()
+			}
+			return nil
+		},
+	})
 }
 
 // Start begins serving HTTP (and HTTPS if configured) requests.
@@ -389,6 +398,9 @@ func (s *Server) buildRouter() chi.Router {
 	r.Use(gwmiddleware.RealIP)
 	r.Use(gwmiddleware.RequestLogger)
 	r.Use(gwmiddleware.Metrics(mpath))
+	if s.cfg.Observability.OTel.Enabled {
+		r.Use(gwmiddleware.TraceRequests(mpath))
+	}
 	r.Use(gwmiddleware.Recovery)
 	r.Use(gwmiddleware.CORS)
 	r.Use(gwmiddleware.Auth(s.authMgr))

@@ -28,6 +28,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"go.opentelemetry.io/otel/attribute"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/e2bgateway/e2bgateway/internal/adapter"
@@ -75,6 +78,8 @@ func CreateSandboxHandlerWithCache(registry *adapter.Registry, router *routing.R
 			return
 		}
 
+		metrics.SetBackend(r.Context(), backendName)
+
 		// Convert DTO to adapter request
 		req := &adapter.CreateSandboxRequest{
 			TemplateID: dtoReq.TemplateID,
@@ -84,7 +89,7 @@ func CreateSandboxHandlerWithCache(registry *adapter.Registry, router *routing.R
 			Metadata:   dtoReq.Metadata,
 		}
 
-		sandbox, err := a.CreateSandbox(r.Context(), req)
+		sandbox, err := createSandbox(r.Context(), a, req)
 		if err != nil {
 			metrics.RecordLifecycle(backendName, "create", "error")
 			writeAdapterError(w, err, http.StatusInternalServerError)
@@ -119,6 +124,22 @@ func CreateSandboxHandlerWithCache(registry *adapter.Registry, router *routing.R
 
 		writeJSON(w, http.StatusCreated, resp)
 	}
+}
+
+// createSandbox traces the adapter operation underneath the HTTP request span.
+func createSandbox(ctx context.Context, a adapter.SandboxAdapter, req *adapter.CreateSandboxRequest) (*adapter.Sandbox, error) {
+	parent := trace.SpanFromContext(ctx)
+	if !parent.SpanContext().IsValid() {
+		return a.CreateSandbox(ctx, req)
+	}
+	ctx, span := parent.TracerProvider().Tracer("e2bgateway/adapter").Start(ctx, "sandbox.create",
+		trace.WithAttributes(attribute.String("e2bgateway.backend", a.Name())))
+	defer span.End()
+	sandbox, err := a.CreateSandbox(ctx, req)
+	if err != nil {
+		span.SetStatus(otelcodes.Error, "sandbox creation failed")
+	}
+	return sandbox, err
 }
 
 // ListSandboxesHandler handles GET /sandboxes.

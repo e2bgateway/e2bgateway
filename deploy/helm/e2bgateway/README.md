@@ -315,88 +315,9 @@ For detailed port forwarding documentation, see [Port Forwarding Guide](../../..
 
 ## Monitoring
 
-The gateway serves Prometheus metrics on the **main HTTP port** (no separate
-metrics port) at `config.observability.metrics.path` (default `/metrics`),
-without authentication. Metric names are prefixed with
-`config.observability.metrics.prefix` (default `e2bgw`).
+The gateway exposes metrics on its main HTTP port. Enable `monitoring.serviceMonitor.enabled`, `monitoring.prometheusRule.enabled`, and `monitoring.dashboard.enabled` to deploy the optional Prometheus Operator and Grafana resources. Match the `labels` under each option to your Prometheus selectors and Grafana sidecar settings.
 
-| Metric (after prefix) | Type | Labels | Description |
-|------|------|--------|-------------|
-| `http_requests_total` | Counter | `route`, `method`, `status` | HTTP requests served by the gateway API |
-| `http_request_duration_seconds` | Histogram | `route`, `method` | HTTP request latency |
-| `sandbox_lifecycle_total` | Counter | `backend`, `operation`, `result` | Sandbox lifecycle operations (create/delete/pause/resume) |
-| `sandbox_active` | Gauge | `backend` | Currently tracked sandboxes per backend (computed at scrape time) |
-| `backend_health` | Gauge | `backend` | Backend health status from the routing layer (computed at scrape time) |
-| `envd_proxy_requests_total` | Counter | `backend`, `status_class` | envd data-plane proxy requests (1xx–5xx) |
-| `envd_proxy_duration_seconds` | Histogram | `backend` | envd data-plane proxy latency |
-| `access_token_validation_failures_total` | Counter | `backend`, `reason` | envd access-token validation failures (missing/invalid) |
-| `warm_pool_acquire_total` | Counter | `backend`, `result` | Warm pool acquire outcomes (hit/miss/fallback/bypass) |
-| `tls_certificate_reloads_total` | Counter | `result` | HTTPS certificate hot reloads (success/failure); the startup load is not counted |
-| `tls_certificate_expiry_timestamp_seconds` | Gauge | — | Expiry time (NotAfter) of the served HTTPS certificate as a Unix timestamp; absent when HTTPS is not configured |
-
-### Scraping via pod annotations
-
-If your Prometheus discovers pods by annotation, set:
-
-```yaml
-podAnnotations:
-  prometheus.io/scrape: "true"
-  prometheus.io/port: "8080"
-  prometheus.io/path: "/metrics"
-```
-
-### ServiceMonitor (kube-prometheus-stack)
-
-```yaml
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
-  name: e2bgateway
-  labels:
-    app.kubernetes.io/name: e2bgateway   # match your release's service labels
-spec:
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: e2bgateway
-  endpoints:
-    - port: http            # main HTTP service port (service.httpPort)
-      path: /metrics        # must match config.observability.metrics.path
-      interval: 30s
-```
-
-### Alerting on HTTPS certificates
-
-When `config.server.https` is configured, the gateway keeps serving the last
-successfully loaded certificate — even after it expires — until a valid
-replacement appears on disk. Alert on the exported expiry timestamp and on
-persistent reload failures rather than relying on the warning logs:
-
-```yaml
-apiVersion: monitoring.coreos.com/v1
-kind: PrometheusRule
-metadata:
-  name: e2bgateway-tls
-spec:
-  groups:
-    - name: e2bgateway-tls
-      rules:
-        - alert: E2BGatewayCertificateExpiringSoon
-          expr: e2bgw_tls_certificate_expiry_timestamp_seconds - time() < 7 * 24 * 3600
-          for: 1h
-          labels:
-            severity: warning
-          annotations:
-            summary: E2BGateway HTTPS certificate expires in less than 7 days
-        - alert: E2BGatewayCertificateReloadFailing
-          # Every reload tick counts a failure while the files on disk stay
-          # unloadable, so keep the range longer than https.reloadInterval.
-          expr: rate(e2bgw_tls_certificate_reloads_total{result="failure"}[5m]) > 0
-          for: 10m
-          labels:
-            severity: warning
-          annotations:
-            summary: E2BGateway cannot load its rotated HTTPS certificate
-```
+See the [observability guide](../../../docs/guides/observability.md) for the complete metric list, Helm values, alert thresholds, and OpenTelemetry setup.
 
 ## Troubleshooting
 

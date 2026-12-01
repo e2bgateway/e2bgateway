@@ -1,0 +1,16 @@
+{{- if and .Values.config.observability.metrics.enabled .Values.monitoring.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "e2bgateway.fullname" . }}
+  labels:
+    {{- merge (include "e2bgateway.labels" . | fromYaml) .Values.monitoring.serviceMonitor.labels | toYaml | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "e2bgateway.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: http
+      path: {{ .Values.config.observability.metrics.path | default "/metrics" | quote }}
+      interval: {{ .Values.monitoring.serviceMonitor.interval | quote }}
+{{- end }}
