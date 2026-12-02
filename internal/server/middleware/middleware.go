@@ -25,9 +25,11 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/e2bgateway/e2bgateway/internal/api/dto"
+	internalAudit "github.com/e2bgateway/e2bgateway/internal/audit"
 	"github.com/e2bgateway/e2bgateway/internal/auth"
 	"github.com/e2bgateway/e2bgateway/internal/config"
 	"github.com/e2bgateway/e2bgateway/internal/httpresponse"
+	publicaudit "github.com/e2bgateway/e2bgateway/pkg/audit"
 )
 
 // Health check endpoint paths.
@@ -158,6 +160,9 @@ func Auth(mgr *auth.Manager) func(http.Handler) http.Handler {
 			}
 
 			// Add tenant context to request
+			if tc != nil {
+				internalAudit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Tenant = tc.TenantID; e.APIKeyID = tc.APIKeyID })
+			}
 			r = auth.ContextWithTenant(r, tc)
 			next.ServeHTTP(w, r)
 		})

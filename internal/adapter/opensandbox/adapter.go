@@ -596,15 +596,14 @@ func (a *Adapter) ExecuteCode(ctx context.Context, sandboxID string, req *adapte
 		return nil
 	})
 
-	exitCode := 0
 	if err != nil {
-		exitCode = 1
+		return nil, fmt.Errorf("running sandbox command: %w", err)
 	}
 
 	return &adapter.CodeExecutionResult{
 		Stdout:   stdout.String(),
 		Stderr:   stderr.String(),
-		ExitCode: exitCode,
+		ExitCode: 0,
 	}, nil
 }
 
@@ -663,15 +662,14 @@ func (a *Adapter) RunCommand(ctx context.Context, sandboxID string, req *adapter
 		return nil
 	})
 
-	exitCode := 0
 	if err != nil {
-		exitCode = 1
+		return nil, fmt.Errorf("running sandbox command: %w", err)
 	}
 
 	return &adapter.CommandResult{
 		Stdout:   stdout.String(),
 		Stderr:   stderr.String(),
-		ExitCode: exitCode,
+		ExitCode: 0,
 	}, nil
 }
 

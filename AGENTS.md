@@ -199,6 +199,12 @@ Scoped access tokens provide an additional layer of security for direct SDK-to-e
 
 ## Key Packages
 
+Audit events (#111): `pkg/audit` defines the public Event/Sink/Registry extension
+contract; `internal/audit` owns independent bounded queues and workers for
+stdout, rotating JSONL files, and webhook sinks. `audit.sinks.<name>.enabled`
+allows multiple outputs. Delivery is best effort (drop-oldest on overflow).
+See [audit guide](docs/guides/audit.md) for configuration and extension rules.
+
 | Package | Responsibility |
 |---|---|
 | `cmd/e2bgateway/` | Thin entry point |

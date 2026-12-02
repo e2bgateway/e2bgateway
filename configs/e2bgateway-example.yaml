@@ -16,7 +16,29 @@ server:
     # and rejected (non-zero values must be at least 10ms).
     # Set to 0 to disable hot reload and load the certificate only at startup;
     # this also stops the periodic certificate-expiry log re-checks.
-    # reloadInterval: 30s
+      # reloadInterval: 30s
+
+audit:
+  enabled: false
+  sampleRate: 1.0
+  queueSize: 4096
+  batchSize: 100
+  flushInterval: 1s
+  writeTimeout: 5s
+  shutdownTimeout: 5s
+  sinks:
+    stdout:
+      enabled: true
+    file:
+      enabled: false
+      path: /var/log/e2bgateway/audit.jsonl
+      maxSizeMB: 100
+      maxBackups: 5
+    webhook:
+      enabled: false
+      url: https://audit.example.com/events
+      timeout: 5s
+      maxRetries: 3
 
 backends:
   - name: e2b-cloud

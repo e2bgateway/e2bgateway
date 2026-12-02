@@ -1439,6 +1439,24 @@ type failingSetEnvsAdapter struct {
 	adapter.SandboxAdapter
 }
 
+type failingWriteFileAdapter struct{ adapter.SandboxAdapter }
+
+func (failingWriteFileAdapter) WriteFile(context.Context, string, *adapter.FileWriteRequest) error {
+	return errors.New("execd upload unavailable")
+}
+
+func TestWriteFileHandler_BackendFailureIsNotNotFound(t *testing.T) {
+	reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
+	require.NoError(t, reg.Register(failingWriteFileAdapter{mockadapter.New(nil)}))
+	require.NoError(t, reg.SandboxBackend().Set(t.Context(), "any", "mock"))
+	router := routing.NewRouter(config.RoutingConfig{DefaultBackend: "mock", Strategy: "static"}, reg)
+	req := testWithChiParam(http.MethodPost, "/sandboxes/any/files", `{"path":"/tmp/test","content":"hello"}`, map[string]string{"sandboxID": "any"})
+	rec := httptest.NewRecorder()
+	v1.WriteFileHandler(reg, router)(rec, req)
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.NotContains(t, rec.Body.String(), "not found")
+}
+
 func (failingSetEnvsAdapter) SetEnvs(context.Context, string, map[string]string) error {
 	return errors.New("session store unavailable")
 }

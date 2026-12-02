@@ -24,7 +24,9 @@ import (
 	"time"
 
 	"github.com/e2bgateway/e2bgateway/internal/adapter"
+	"github.com/e2bgateway/e2bgateway/internal/audit"
 	"github.com/e2bgateway/e2bgateway/internal/metrics"
+	publicaudit "github.com/e2bgateway/e2bgateway/pkg/audit"
 )
 
 // proxyStatusWriter captures the upstream response status for metrics.
@@ -61,6 +63,7 @@ func (s *Server) envdProxyHandler() http.Handler {
 		if sandboxID == "" {
 			sandboxID = extractSandboxIDFromHost(r.Host, s.cfg.Server.EnvdDomain)
 		}
+		audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.ResourceID = sandboxID; e.ResourceType = "sandbox" })
 		if sandboxID == "" {
 			http.Error(w, `{"code":400,"message":"missing sandbox ID"}`, http.StatusBadRequest)
 			return
@@ -103,6 +106,7 @@ func (s *Server) envdProxyHandler() http.Handler {
 		}
 
 		// Validate access token before proxying.
+		audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Backend = backendName })
 		token := r.Header.Get("X-Access-Token")
 		if token == "" {
 			metrics.RecordTokenFailure(backendName, "missing")

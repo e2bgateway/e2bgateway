@@ -35,6 +35,31 @@ type Config struct {
 	Cache         CacheConfig         `mapstructure:"cache"`
 	SessionStore  SessionStoreConfig  `mapstructure:"sessionStore"`
 	Observability ObservabilityConfig `mapstructure:"observability"`
+	Audit         AuditConfig         `mapstructure:"audit"`
+}
+
+// AuditConfig configures asynchronous audit event delivery.
+type AuditConfig struct {
+	Enabled         bool                       `mapstructure:"enabled"`
+	SampleRate      float64                    `mapstructure:"sampleRate"`
+	QueueSize       int                        `mapstructure:"queueSize"`
+	BatchSize       int                        `mapstructure:"batchSize"`
+	FlushInterval   time.Duration              `mapstructure:"flushInterval"`
+	WriteTimeout    time.Duration              `mapstructure:"writeTimeout"`
+	ShutdownTimeout time.Duration              `mapstructure:"shutdownTimeout"`
+	Sinks           map[string]AuditSinkConfig `mapstructure:"sinks"`
+}
+
+// AuditSinkConfig retains plugin-specific options for registered factories.
+type AuditSinkConfig struct {
+	Enabled    bool           `mapstructure:"enabled"`
+	Path       string         `mapstructure:"path"`
+	MaxSizeMB  int64          `mapstructure:"maxSizeMB"`
+	MaxBackups int            `mapstructure:"maxBackups"`
+	URL        string         `mapstructure:"url"`
+	Timeout    time.Duration  `mapstructure:"timeout"`
+	MaxRetries int            `mapstructure:"maxRetries"`
+	Options    map[string]any `mapstructure:"options"`
 }
 
 // ServerConfig defines HTTP/HTTPS server settings.
@@ -324,10 +349,19 @@ func Load(configPath string) (*Config, error) {
 	// Environment variable overrides
 	v.SetEnvPrefix("E2BGW")
 	v.AutomaticEnv()
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	for _, key := range []string{"audit.enabled", "audit.sampleRate", "audit.queueSize", "audit.batchSize", "audit.flushInterval", "audit.writeTimeout", "audit.shutdownTimeout", "audit.sinks.stdout.enabled", "audit.sinks.file.enabled", "audit.sinks.file.path", "audit.sinks.webhook.enabled", "audit.sinks.webhook.url"} {
+		if err := v.BindEnv(key); err != nil {
+			return nil, err
+		}
+	}
 
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshaling config: %w", err)
+	}
+	if !v.InConfig("audit") && os.Getenv("E2BGW_AUDIT_ENABLED") == "" {
+		cfg.Audit.Enabled = cfg.Observability.Logging.AuditLog
 	}
 
 	// Validate
@@ -366,6 +400,17 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("observability.metrics.prefix", "e2bgw")
 	v.SetDefault("observability.logging.level", "info")
 	v.SetDefault("observability.logging.format", "json")
+	v.SetDefault("audit.enabled", false)
+	v.SetDefault("audit.sampleRate", 1.0)
+	v.SetDefault("audit.queueSize", 4096)
+	v.SetDefault("audit.batchSize", 100)
+	v.SetDefault("audit.flushInterval", "1s")
+	v.SetDefault("audit.writeTimeout", "5s")
+	v.SetDefault("audit.shutdownTimeout", "5s")
+	v.SetDefault("audit.sinks.stdout.enabled", true)
+	v.SetDefault("audit.sinks.file.maxSizeMB", 100)
+	v.SetDefault("audit.sinks.file.maxBackups", 5)
+	v.SetDefault("audit.sinks.webhook.maxRetries", 3)
 }
 
 // Validate checks the configuration for errors.
@@ -391,6 +436,9 @@ func (c *Config) Validate() error {
 	if err := c.Cache.Tiered.validate(); err != nil {
 		return err
 	}
+	if err := c.Audit.validate(); err != nil {
+		return err
+	}
 	if c.Routing.DefaultBackend == "" && enabledBackends > 0 {
 		// Auto-select first enabled backend
 		for _, b := range c.Backends {
@@ -399,6 +447,43 @@ func (c *Config) Validate() error {
 				break
 			}
 		}
+	}
+	return nil
+}
+
+func (c AuditConfig) validate() error {
+	if !c.Enabled {
+		return nil
+	}
+	if c.SampleRate != c.SampleRate || c.SampleRate < 0 || c.SampleRate > 1 {
+		return fmt.Errorf("audit.sampleRate must be between 0 and 1")
+	}
+	if c.QueueSize <= 0 || c.BatchSize <= 0 {
+		return fmt.Errorf("audit queueSize and batchSize must be positive")
+	}
+	if c.BatchSize > c.QueueSize {
+		return fmt.Errorf("audit.batchSize must not exceed queueSize")
+	}
+	if c.FlushInterval <= 0 || c.WriteTimeout <= 0 || c.ShutdownTimeout <= 0 {
+		return fmt.Errorf("audit timeouts and flushInterval must be positive")
+	}
+	for name, sink := range c.Sinks {
+		if err := sink.validate(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c AuditSinkConfig) validate(name string) error {
+	if !c.Enabled {
+		return nil
+	}
+	if name == "file" && (c.Path == "" || c.MaxSizeMB <= 0 || c.MaxBackups < 0) {
+		return fmt.Errorf("invalid audit file configuration")
+	}
+	if c.MaxRetries < 0 || c.MaxRetries > 10 {
+		return fmt.Errorf("audit maxRetries must be between 0 and 10")
 	}
 	return nil
 }
