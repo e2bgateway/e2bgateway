@@ -613,6 +613,19 @@ func TestGetEnvdEndpoint_SignedMode(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+func TestRunCommand_PropagatesProxyFailure(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"code":"BACKEND_RESPONSE_FAILED","message":"backend unavailable"}`))
+	}))
+	defer upstream.Close()
+	a := &Adapter{execdClients: map[string]*opensandbox.ExecdClient{"test": opensandbox.NewExecdClient(upstream.URL, "")}}
+	result, err := a.RunCommand(context.Background(), "test", &adapter.CommandRequest{Command: "true"})
+	if err == nil || result != nil {
+		t.Fatalf("expected proxy failure, got result=%+v err=%v", result, err)
+	}
+}
+
 // getOrCreateExecdClient tests (token + headers passthrough)
 // ---------------------------------------------------------------------------
 

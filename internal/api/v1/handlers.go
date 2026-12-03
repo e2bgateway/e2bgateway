@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -32,10 +33,12 @@ import (
 
 	"github.com/e2bgateway/e2bgateway/internal/adapter"
 	"github.com/e2bgateway/e2bgateway/internal/api/dto"
+	"github.com/e2bgateway/e2bgateway/internal/audit"
 	"github.com/e2bgateway/e2bgateway/internal/cache"
 	"github.com/e2bgateway/e2bgateway/internal/httpresponse"
 	"github.com/e2bgateway/e2bgateway/internal/metrics"
 	"github.com/e2bgateway/e2bgateway/internal/routing"
+	publicaudit "github.com/e2bgateway/e2bgateway/pkg/audit"
 )
 
 // --- Sandbox Handlers ---
@@ -74,6 +77,11 @@ func CreateSandboxHandlerWithCache(registry *adapter.Registry, router *routing.R
 			writeError(w, http.StatusServiceUnavailable, "Backend "+backendName+" not found")
 			return
 		}
+		audit.Annotate(r.Context(), func(e *publicaudit.Event) {
+			e.Backend = backendName
+			e.ResourceType = "sandbox"
+			e.Action = auditCreate
+		})
 
 		// Convert DTO to adapter request
 		req := &adapter.CreateSandboxRequest{
@@ -91,6 +99,7 @@ func CreateSandboxHandlerWithCache(registry *adapter.Registry, router *routing.R
 			return
 		}
 		metrics.RecordLifecycle(backendName, "create", "success")
+		audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.ResourceID = sandbox.SandboxID })
 
 		if sbxCache != nil {
 			sbxCache.Set(r.Context(), sandboxCacheKey(backendName, sandbox.SandboxID), *sandboxToDTO(sandbox), cache.SandboxMetadataTTL)
@@ -263,6 +272,7 @@ func PauseSandboxHandlerWithCache(registry *adapter.Registry, router *routing.Ro
 		for _, a := range registry.List() {
 			lastBackend = a.Name()
 			if err := a.PauseSandbox(r.Context(), sandboxID); err == nil {
+				auditBackend(r, a.Name())
 				metrics.RecordLifecycle(a.Name(), "pause", "success")
 				if sbxCache != nil {
 					sbxCache.Invalidate(r.Context(), sandboxCacheKey(a.Name(), sandboxID))
@@ -295,6 +305,7 @@ func ResumeSandboxHandlerWithCache(registry *adapter.Registry, router *routing.R
 			sandbox, err := a.ResumeSandbox(r.Context(), sandboxID)
 			if err == nil {
 				metrics.RecordLifecycle(a.Name(), "resume", "success")
+				auditBackend(r, a.Name())
 				if sbxCache != nil {
 					sbxCache.Set(r.Context(), sandboxCacheKey(a.Name(), sandboxID), *sandboxToDTO(sandbox), cache.SandboxMetadataTTL)
 				}
@@ -330,6 +341,7 @@ func SetTimeoutHandlerWithCache(registry *adapter.Registry, router *routing.Rout
 
 		for _, a := range registry.List() {
 			if err := a.SetTimeout(r.Context(), sandboxID, timeout); err == nil {
+				auditBackend(r, a.Name())
 				if sbxCache != nil {
 					sbxCache.Invalidate(r.Context(), sandboxCacheKey(a.Name(), sandboxID))
 				}
@@ -399,24 +411,30 @@ func StartExecutionHandler(registry *adapter.Registry, router *routing.Router) h
 			EnvVars:  dtoReq.EnvVars,
 		}
 
-		for _, a := range registry.List() {
-			result, err := a.ExecuteCode(r.Context(), sandboxID, req)
-			if err == nil {
-				executionID := "exec-" + sandboxID + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-				writeJSON(w, http.StatusAccepted, map[string]any{
-					"executionID": executionID,
-					"result": &dto.CodeExecResult{
-						Stdout:   result.Stdout,
-						Stderr:   result.Stderr,
-						ExitCode: result.ExitCode,
-						Error:    result.Error,
-					},
-				})
-				return
-			}
+		a, err := resolveAdapterForSandbox(r.Context(), registry, sandboxID)
+		if err != nil {
+			writeAdapterError(w, err, http.StatusInternalServerError)
+			return
 		}
-
-		writeError(w, http.StatusNotFound, "Sandbox '"+sandboxID+"' not found")
+		result, err := a.ExecuteCode(r.Context(), sandboxID, req)
+		if err != nil {
+			slog.Error("sandbox execution failed", "sandboxID", sandboxID, "backend", a.Name(), "error", err)
+			writeAdapterError(w, err, http.StatusInternalServerError)
+			return
+		}
+		if result.ExitCode != 0 || result.Error != "" {
+			audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Outcome = "failure" })
+		}
+		executionID := "exec-" + sandboxID + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"executionID": executionID,
+			"result": &dto.CodeExecResult{
+				Stdout:   result.Stdout,
+				Stderr:   result.Stderr,
+				ExitCode: result.ExitCode,
+				Error:    result.Error,
+			},
+		})
 	}
 }
 
@@ -458,8 +476,12 @@ func RunCommandHandler(registry *adapter.Registry, router *routing.Router) http.
 
 		result, err := a.RunCommand(r.Context(), sandboxID, req)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			slog.Error("sandbox command failed", "sandboxID", sandboxID, "backend", a.Name(), "error", err)
+			writeAdapterError(w, err, http.StatusInternalServerError)
 			return
+		}
+		if result.ExitCode != 0 {
+			audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Outcome = "failure" })
 		}
 
 		writeJSON(w, http.StatusOK, &dto.CommandResult{
@@ -488,14 +510,17 @@ func WriteFileHandler(registry *adapter.Registry, router *routing.Router) http.H
 			Content: []byte(dtoReq.Content),
 		}
 
-		for _, a := range registry.List() {
-			if err := a.WriteFile(r.Context(), sandboxID, req); err == nil {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
+		a, err := resolveAdapterForSandbox(r.Context(), registry, sandboxID)
+		if err != nil {
+			writeAdapterError(w, err, http.StatusInternalServerError)
+			return
 		}
-
-		writeError(w, http.StatusNotFound, "Sandbox '"+sandboxID+"' not found")
+		if err := a.WriteFile(r.Context(), sandboxID, req); err != nil {
+			slog.Error("sandbox file write failed", "sandboxID", sandboxID, "backend", a.Name(), "error", err)
+			writeAdapterError(w, err, http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
@@ -545,6 +570,7 @@ func UploadFileHandler(registry *adapter.Registry, router *routing.Router) http.
 			}
 			for _, a := range registry.List() {
 				if err := a.WriteFile(r.Context(), sandboxID, req); err == nil {
+					auditBackend(r, a.Name())
 					w.WriteHeader(http.StatusNoContent)
 					return
 				}
@@ -578,6 +604,7 @@ func UploadFileHandler(registry *adapter.Registry, router *routing.Router) http.
 
 		for _, a := range registry.List() {
 			if err := a.UploadFile(r.Context(), sandboxID, req); err == nil {
+				auditBackend(r, a.Name())
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -664,6 +691,7 @@ func MakeDirHandler(registry *adapter.Registry, router *routing.Router) http.Han
 
 		for _, a := range registry.List() {
 			if err := a.MakeDir(r.Context(), sandboxID, req.Path); err == nil {
+				auditBackend(r, a.Name())
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -686,6 +714,7 @@ func RemoveFileHandler(registry *adapter.Registry, router *routing.Router) http.
 
 		for _, a := range registry.List() {
 			if err := a.RemoveFile(r.Context(), sandboxID, req.Path); err == nil {
+				auditBackend(r, a.Name())
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -835,6 +864,11 @@ func CreateTemplateHandlerWithCache(registry *adapter.Registry, router *routing.
 		for _, a := range registry.List() {
 			build, err := a.CreateTemplate(r.Context(), req)
 			if err == nil {
+				audit.Annotate(r.Context(), func(e *publicaudit.Event) {
+					e.ResourceID = build.TemplateID
+					e.Backend = a.Name()
+					e.Action = auditCreate
+				})
 				if tmplCache != nil {
 					tmplCache.Invalidate(r.Context(), templateCacheKey(a.Name()))
 				}
@@ -878,6 +912,11 @@ func CreateTemplateHandlerV2WithCache(registry *adapter.Registry, router *routin
 		for _, a := range registry.List() {
 			build, err := a.CreateTemplate(r.Context(), req)
 			if err == nil {
+				audit.Annotate(r.Context(), func(e *publicaudit.Event) {
+					e.ResourceID = build.TemplateID
+					e.Backend = a.Name()
+					e.Action = auditCreate
+				})
 				if tmplCache != nil {
 					tmplCache.Invalidate(r.Context(), templateCacheKey(a.Name()))
 				}
@@ -910,6 +949,7 @@ func DeleteTemplateHandlerWithCache(registry *adapter.Registry, router *routing.
 
 		for _, a := range registry.List() {
 			if err := a.DeleteTemplate(r.Context(), templateID); err == nil {
+				auditBackend(r, a.Name())
 				if tmplCache != nil {
 					tmplCache.Invalidate(r.Context(), templateCacheKey(a.Name()))
 				}
@@ -954,6 +994,11 @@ func CreateWarmPoolHandler(registry *adapter.Registry, router *routing.Router) h
 		for _, a := range registry.List() {
 			pool, err := a.CreateWarmPool(r.Context(), &req)
 			if err == nil {
+				audit.Annotate(r.Context(), func(e *publicaudit.Event) {
+					e.ResourceID = pool.WarmPoolID
+					e.Backend = a.Name()
+					e.Action = auditCreate
+				})
 				writeJSON(w, http.StatusCreated, pool)
 				return
 			}
@@ -1006,6 +1051,7 @@ func DeleteWarmPoolHandler(registry *adapter.Registry, router *routing.Router) h
 		for _, a := range registry.List() {
 			err := a.DeleteWarmPool(r.Context(), warmPoolID, opts)
 			if err == nil {
+				auditBackend(r, a.Name())
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -1038,6 +1084,7 @@ func UpdateWarmPoolSizeHandler(registry *adapter.Registry, router *routing.Route
 
 		for _, a := range registry.List() {
 			if err := a.UpdateWarmPoolSize(r.Context(), warmPoolID, req.TargetSize); err == nil {
+				auditBackend(r, a.Name())
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -1077,6 +1124,7 @@ func KillProcessHandler(registry *adapter.Registry, router *routing.Router) http
 
 		for _, a := range registry.List() {
 			if err := a.KillProcess(r.Context(), sandboxID, processID); err == nil {
+				auditBackend(r, a.Name())
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -1102,6 +1150,7 @@ func SendStdinHandler(registry *adapter.Registry, router *routing.Router) http.H
 
 		for _, a := range registry.List() {
 			if err := a.SendStdin(r.Context(), sandboxID, processID, req.Data); err == nil {
+				auditBackend(r, a.Name())
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -1127,6 +1176,7 @@ func CreateSnapshotHandler(registry *adapter.Registry, router *routing.Router) h
 		for _, a := range registry.List() {
 			snap, err := a.CreateSnapshot(r.Context(), sandboxID, &req)
 			if err == nil {
+				auditBackend(r, a.Name())
 				writeJSON(w, http.StatusCreated, snap)
 				return
 			}
@@ -1211,6 +1261,7 @@ func GetAccessTokenHandler(registry *adapter.Registry, router *routing.Router) h
 		for _, a := range registry.List() {
 			token, err := a.GetAccessToken(r.Context(), sandboxID)
 			if err == nil {
+				auditBackend(r, a.Name())
 				writeJSON(w, http.StatusOK, map[string]any{
 					"accessToken": token.Token,
 					"expiresAt":   token.ExpiresAt,
@@ -1245,6 +1296,7 @@ func TriggerBuildHandler(registry *adapter.Registry, router *routing.Router) htt
 		for _, a := range registry.List() {
 			build, err := a.TriggerBuild(r.Context(), templateID, &req)
 			if err == nil {
+				auditBackend(r, a.Name())
 				writeJSON(w, http.StatusAccepted, build)
 				return
 			}
@@ -1299,6 +1351,7 @@ func CreateAliasHandler(registry *adapter.Registry, router *routing.Router) http
 
 		for _, a := range registry.List() {
 			if err := a.CreateAlias(r.Context(), templateID, req.Alias); err == nil {
+				auditBackend(r, a.Name())
 				w.WriteHeader(http.StatusCreated)
 				return
 			}
@@ -1316,6 +1369,7 @@ func DeleteAliasHandler(registry *adapter.Registry, router *routing.Router) http
 
 		for _, a := range registry.List() {
 			if err := a.DeleteAlias(r.Context(), templateID, alias); err == nil {
+				auditBackend(r, a.Name())
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -1471,6 +1525,7 @@ func MoveFileHandler(registry *adapter.Registry, router *routing.Router) http.Ha
 
 		for _, a := range registry.List() {
 			if err := a.MoveFile(r.Context(), sandboxID, req.Source, req.Destination); err == nil {
+				auditBackend(r, a.Name())
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -1541,6 +1596,7 @@ func UpdateTemplateHandlerWithCache(registry *adapter.Registry, router *routing.
 			}
 			updated, err := a.UpdateTemplate(r.Context(), templateID, updateReq)
 			if err == nil {
+				auditBackend(r, a.Name())
 				if tmplCache != nil {
 					tmplCache.Invalidate(r.Context(), templateCacheKey(a.Name()))
 				}
@@ -1556,6 +1612,7 @@ func UpdateTemplateHandlerWithCache(registry *adapter.Registry, router *routing.
 			if isNotFoundStatus(err) {
 				continue
 			}
+			auditBackend(r, a.Name())
 			writeAdapterError(w, err, http.StatusInternalServerError)
 			return
 		}
@@ -1591,6 +1648,7 @@ func CreateTagHandler(registry *adapter.Registry, router *routing.Router) http.H
 				BuildID: req.BuildID,
 			})
 			if err == nil {
+				auditBackend(r, a.Name())
 				writeJSON(w, http.StatusCreated, dto.TagInfo{
 					Name:       tag.Name,
 					TemplateID: templateID,
@@ -1639,6 +1697,7 @@ func DeleteTagHandler(registry *adapter.Registry, router *routing.Router) http.H
 
 		for _, a := range registry.List() {
 			if err := a.DeleteTag(r.Context(), templateID, tagName); err == nil {
+				auditBackend(r, a.Name())
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}

@@ -25,6 +25,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/e2bgateway/e2bgateway/internal/adapter"
+	"github.com/e2bgateway/e2bgateway/internal/audit"
+	publicaudit "github.com/e2bgateway/e2bgateway/pkg/audit"
 )
 
 // resolveAdapterForSandbox finds the adapter that owns a specific sandbox.
@@ -39,6 +41,7 @@ func resolveAdapterForSandbox(ctx context.Context, registry *adapter.Registry, s
 			lookupErr = fmt.Errorf("reading sandbox routing: %w", err)
 		} else if ok {
 			if a, ok := registry.Get(backendName); ok {
+				audit.Annotate(ctx, func(e *publicaudit.Event) { e.Backend = a.Name() })
 				return a, nil
 			}
 		}
@@ -48,6 +51,7 @@ func resolveAdapterForSandbox(ctx context.Context, registry *adapter.Registry, s
 	for _, a := range registry.List() {
 		_, err := a.GetSandbox(ctx, sandboxID)
 		if err == nil {
+			audit.Annotate(ctx, func(e *publicaudit.Event) { e.Backend = a.Name() })
 			return a, nil
 		}
 		if !isSandboxNotFound(err) {
@@ -63,6 +67,12 @@ func resolveAdapterForSandbox(ctx context.Context, registry *adapter.Registry, s
 
 type sandboxNotFoundError struct {
 	sandboxID string
+}
+
+const auditCreate = "create"
+
+func auditBackend(r *http.Request, name string) {
+	audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Backend = name })
 }
 
 func (e sandboxNotFoundError) Error() string {
