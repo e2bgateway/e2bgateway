@@ -18,11 +18,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	mathrand "math/rand/v2"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/e2bgateway/e2bgateway/internal/metrics"
@@ -237,12 +240,12 @@ func (w *worker) run() {
 		}
 		ctx, cancel := context.WithTimeout(w.ctx, w.cfg.WriteTimeout)
 		start := time.Now()
-		err := w.sink.Write(ctx, batch)
+		err := w.safeWrite(ctx, batch)
 		metrics.ObserveAuditWrite(w.name, len(batch), err != nil, time.Since(start))
 		if err != nil {
 			metrics.RecordAuditDrop(w.name, "write_failed", len(batch))
 			if time.Since(lastWarning) >= time.Minute {
-				slog.Warn("audit sink write failed", "sink", w.name)
+				slog.Warn("audit sink write failed", "sink", w.name, "error", sinkErrorSummary(w.sink, err))
 				lastWarning = time.Now()
 			}
 		}
@@ -263,6 +266,30 @@ func (w *worker) run() {
 			flush()
 			return
 		}
+	}
+}
+
+func (w *worker) safeWrite(ctx context.Context, batch []publicaudit.Event) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = fmt.Errorf("audit sink panicked")
+		}
+	}()
+	return w.sink.Write(ctx, batch)
+}
+
+// Arbitrary plugins can include credentials or event content in their errors.
+func sinkErrorSummary(sink publicaudit.Sink, err error) string {
+	for _, known := range []error{context.Canceled, context.DeadlineExceeded, syscall.ENOSPC, syscall.EACCES, io.ErrShortWrite} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	switch sink.(type) {
+	case *WebhookSink:
+		return err.Error()
+	default:
+		return "audit sink write failed (details suppressed)"
 	}
 }
 

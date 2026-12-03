@@ -42,6 +42,7 @@ import (
 	"github.com/e2bgateway/e2bgateway/internal/adapter/opensandbox"
 	"github.com/e2bgateway/e2bgateway/internal/api/dto"
 	v1 "github.com/e2bgateway/e2bgateway/internal/api/v1"
+	"github.com/e2bgateway/e2bgateway/internal/audit"
 	"github.com/e2bgateway/e2bgateway/internal/config"
 	"github.com/e2bgateway/e2bgateway/internal/metrics"
 	"github.com/e2bgateway/e2bgateway/internal/routing"
@@ -60,6 +61,73 @@ func setupTestRouter() (*adapter.Registry, *routing.Router) {
 	}, reg)
 
 	return reg, r
+}
+
+type failingExecutionAdapter struct{ adapter.SandboxAdapter }
+
+func (a failingExecutionAdapter) ExecuteCode(context.Context, string, *adapter.CodeExecutionRequest) (*adapter.CodeExecutionResult, error) {
+	return nil, errors.New("private upstream failure")
+}
+
+func TestStartExecutionHandler_BackendFailure(t *testing.T) {
+	a := mockadapter.New(nil)
+	sandbox, err := a.CreateSandbox(context.Background(), &adapter.CreateSandboxRequest{TemplateID: "base"})
+	require.NoError(t, err)
+	reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
+	require.NoError(t, reg.Register(failingExecutionAdapter{a}))
+	r := chi.NewRouter()
+	r.Post("/sandboxes/{sandboxID}/code/executions", v1.StartExecutionHandler(reg, nil))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/sandboxes/"+sandbox.SandboxID+"/code/executions", strings.NewReader(`{"code":"true"}`)))
+	require.Equal(t, 500, w.Code)
+	require.NotContains(t, w.Body.String(), "private upstream failure")
+}
+
+func TestStartExecutionHandler_SuccessAndMissing(t *testing.T) {
+	reg, _ := setupTestRouter()
+	a, _ := reg.Get("mock")
+	sandbox, err := a.CreateSandbox(context.Background(), &adapter.CreateSandboxRequest{TemplateID: "base"})
+	require.NoError(t, err)
+	r := chi.NewRouter()
+	r.Post("/sandboxes/{sandboxID}/code/executions", v1.StartExecutionHandler(reg, nil))
+	for _, tt := range []struct {
+		id     string
+		status int
+	}{{sandbox.SandboxID, 202}, {"missing", 404}} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("POST", "/sandboxes/"+tt.id+"/code/executions", strings.NewReader(`{"code":"print(1)"}`)))
+		require.Equal(t, tt.status, w.Code)
+	}
+}
+
+func TestUpdateTemplateHandler_AuditFailureBackend(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		err     error
+		backend string
+	}{
+		{"failure", errors.New("private storage failure"), "owner"},
+		{"not found", apierrors.NewNotFound(schema.GroupResource{Resource: "templates"}, "base"), ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
+			a := testmock.NewMockBackend()
+			a.NameFn = func() string { return "owner" }
+			a.GetTemplateFn = func(context.Context, string) (*adapter.Template, error) {
+				return &adapter.Template{TemplateID: "base"}, nil
+			}
+			a.UpdateTemplateFn = func(context.Context, string, *adapter.UpdateTemplateRequest) (*adapter.Template, error) {
+				return nil, tt.err
+			}
+			require.NoError(t, reg.Register(a))
+			ctx, record := audit.WithRecord(context.Background())
+			r := chi.NewRouter()
+			r.Patch("/templates/{templateID}", v1.UpdateTemplateHandlerWithCache(reg, nil, nil))
+			req := httptest.NewRequest("PATCH", "/templates/base", strings.NewReader(`{"name":"new"}`)).WithContext(ctx)
+			r.ServeHTTP(httptest.NewRecorder(), req)
+			require.Equal(t, tt.backend, record.Snapshot().Backend)
+		})
+	}
 }
 
 type failingDownloadAdapter struct {

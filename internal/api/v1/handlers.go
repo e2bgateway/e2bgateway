@@ -411,25 +411,30 @@ func StartExecutionHandler(registry *adapter.Registry, router *routing.Router) h
 			EnvVars:  dtoReq.EnvVars,
 		}
 
-		for _, a := range registry.List() {
-			result, err := a.ExecuteCode(r.Context(), sandboxID, req)
-			if err == nil {
-				auditBackend(r, a.Name())
-				executionID := "exec-" + sandboxID + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-				writeJSON(w, http.StatusAccepted, map[string]any{
-					"executionID": executionID,
-					"result": &dto.CodeExecResult{
-						Stdout:   result.Stdout,
-						Stderr:   result.Stderr,
-						ExitCode: result.ExitCode,
-						Error:    result.Error,
-					},
-				})
-				return
-			}
+		a, err := resolveAdapterForSandbox(r.Context(), registry, sandboxID)
+		if err != nil {
+			writeAdapterError(w, err, http.StatusInternalServerError)
+			return
 		}
-
-		writeError(w, http.StatusNotFound, "Sandbox '"+sandboxID+"' not found")
+		result, err := a.ExecuteCode(r.Context(), sandboxID, req)
+		if err != nil {
+			slog.Error("sandbox execution failed", "sandboxID", sandboxID, "backend", a.Name(), "error", err)
+			writeAdapterError(w, err, http.StatusInternalServerError)
+			return
+		}
+		if result.ExitCode != 0 || result.Error != "" {
+			audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Outcome = "failure" })
+		}
+		executionID := "exec-" + sandboxID + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"executionID": executionID,
+			"result": &dto.CodeExecResult{
+				Stdout:   result.Stdout,
+				Stderr:   result.Stderr,
+				ExitCode: result.ExitCode,
+				Error:    result.Error,
+			},
+		})
 	}
 }
 
@@ -1607,6 +1612,7 @@ func UpdateTemplateHandlerWithCache(registry *adapter.Registry, router *routing.
 			if isNotFoundStatus(err) {
 				continue
 			}
+			auditBackend(r, a.Name())
 			writeAdapterError(w, err, http.StatusInternalServerError)
 			return
 		}

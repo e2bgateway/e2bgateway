@@ -16,6 +16,8 @@ package audit
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -58,6 +60,37 @@ func (s *recordingSink) snapshot() []publicaudit.Event {
 
 func testConfig() Config {
 	return Config{Enabled: true, QueueSize: 2, BatchSize: 1, SampleRate: 1, FlushInterval: time.Millisecond * 10, WriteTimeout: time.Second, ShutdownTimeout: time.Second}
+}
+
+type panicOnceSink struct {
+	recordingSink
+	panicked bool
+}
+
+func (s *panicOnceSink) Write(ctx context.Context, events []publicaudit.Event) error {
+	if !s.panicked {
+		s.panicked = true
+		panic("secret plugin panic")
+	}
+	return s.recordingSink.Write(ctx, events)
+}
+
+func TestManager_ContinuesAfterSinkPanic(t *testing.T) {
+	s := &panicOnceSink{}
+	m, err := New(testConfig(), map[string]publicaudit.Sink{"panic": s})
+	require.NoError(t, err)
+	m.Publish(publicaudit.Event{EventID: "bad"})
+	m.Publish(publicaudit.Event{EventID: "good"})
+	require.NoError(t, m.Close(context.Background()))
+	got := s.snapshot()
+	require.Len(t, got, 1)
+	require.Equal(t, "good", got[0].EventID)
+}
+
+func TestSinkErrorSummary_RedactsPlugins(t *testing.T) {
+	require.NotContains(t, sinkErrorSummary(&recordingSink{}, errors.New("secret")), "secret")
+	require.Equal(t, "context deadline exceeded", sinkErrorSummary(&recordingSink{}, fmt.Errorf("secret: %w", context.DeadlineExceeded)))
+	require.Equal(t, "audit webhook returned status 401", sinkErrorSummary(&WebhookSink{}, errors.New("audit webhook returned status 401")))
 }
 
 func TestManager_SlowSinkDropOldestAndFanout(t *testing.T) {

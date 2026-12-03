@@ -53,10 +53,10 @@ func RealIP(next http.Handler) http.Handler {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			parts := strings.SplitN(xff, ",", 2)
 			if ip := strings.TrimSpace(parts[0]); ip != "" {
-				r.RemoteAddr = ip + ":0"
+				r.RemoteAddr = net.JoinHostPort(ip, "0")
 			}
 		} else if xri := r.Header.Get("X-Real-Ip"); xri != "" {
-			r.RemoteAddr = xri + ":0"
+			r.RemoteAddr = net.JoinHostPort(xri, "0")
 		}
 		next.ServeHTTP(w, r)
 	})

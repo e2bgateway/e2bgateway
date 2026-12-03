@@ -43,6 +43,64 @@ func (s *eventSink) Write(_ context.Context, e []publicaudit.Event) error {
 }
 func (*eventSink) Close(context.Context) error { return nil }
 
+func TestAuditEvents_ReadRejectionsAndResourceNames(t *testing.T) {
+	for _, tt := range []struct {
+		method, path, action string
+		status               int
+	}{
+		{"GET", "/sandboxes", "auth_failure", 401},
+		{"POST", "/filesystem.Filesystem/Read", "auth_failure", 401},
+		{"GET", "/sandboxes", "auth_failure", 403},
+		{"GET", "/sandboxes", "", 200},
+		{"POST", "/sandboxes/id/files/list", "", 200},
+		{"POST", "/templates/base/builds/id/status", "", 200},
+		{"DELETE", "/templates/base/tags/status", "delete", 401},
+		{"DELETE", "/templates/list", "delete", 401},
+		{"DELETE", "/templates/code", "delete", 401},
+		{"DELETE", "/templates/files", "delete", 401},
+		{"DELETE", "/templates/pause", "delete", 204},
+		{"DELETE", "/sandboxes/files", "kill", 204},
+		{"POST", "/api/v1/sandboxes/code/commands", "exec", 200},
+		{"POST", "/v2/sandboxes/status/filesystem/mkdir", "write", 204},
+	} {
+		t.Run(tt.method+tt.path+http.StatusText(tt.status), func(t *testing.T) {
+			sink := &eventSink{}
+			m, err := audit.New(audit.Config{Enabled: true, SampleRate: 1}, map[string]publicaudit.Sink{"test": sink})
+			require.NoError(t, err)
+			r := chi.NewRouter()
+			r.Use(AuditEvents(m, "/metrics"))
+			r.HandleFunc("/*", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tt.status) })
+			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(tt.method, tt.path, nil))
+			require.NoError(t, m.Close(context.Background()))
+			if tt.action == "" {
+				require.Empty(t, sink.events)
+				return
+			}
+			require.Len(t, sink.events, 1)
+			require.Equal(t, tt.action, sink.events[0].Action)
+		})
+	}
+}
+
+func TestAuditEvents_ForwardedIPv6(t *testing.T) {
+	for _, header := range []string{"X-Forwarded-For", "X-Real-Ip"} {
+		t.Run(header, func(t *testing.T) {
+			sink := &eventSink{}
+			m, err := audit.New(audit.Config{Enabled: true, SampleRate: 1}, map[string]publicaudit.Sink{"test": sink})
+			require.NoError(t, err)
+			r := chi.NewRouter()
+			r.Use(RealIP, AuditEvents(m, "/metrics"))
+			r.Post("/sandboxes", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(201) })
+			req := httptest.NewRequest("POST", "/sandboxes", nil)
+			req.Header.Set(header, "2001:db8::1")
+			r.ServeHTTP(httptest.NewRecorder(), req)
+			require.NoError(t, m.Close(context.Background()))
+			require.Len(t, sink.events, 1)
+			require.Equal(t, "2001:db8::1", sink.events[0].SourceIP)
+		})
+	}
+}
+
 func TestAuditEvents_RecoveryAndRPCClassification(t *testing.T) {
 	sink := &eventSink{}
 	m, err := audit.New(audit.Config{Enabled: true, SampleRate: 1, QueueSize: 10, BatchSize: 1, ShutdownTimeout: time.Second}, map[string]publicaudit.Sink{"test": sink})

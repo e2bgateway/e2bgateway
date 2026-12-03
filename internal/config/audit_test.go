@@ -15,12 +15,44 @@
 package config
 
 import (
+	"bytes"
+	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestAuditValidation(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*AuditConfig)
+	}{
+		{"nan", func(c *AuditConfig) { c.SampleRate = math.NaN() }},
+		{"negative sampling", func(c *AuditConfig) { c.SampleRate = -1 }},
+		{"sampling above one", func(c *AuditConfig) { c.SampleRate = 2 }},
+		{"large batch", func(c *AuditConfig) { c.BatchSize = 100 }},
+		{"invalid file", func(c *AuditConfig) { c.Sinks = map[string]AuditSinkConfig{"file": {Enabled: true}} }},
+		{"empty webhook", func(c *AuditConfig) { c.Sinks = map[string]AuditSinkConfig{"webhook": {Enabled: true}} }},
+		{"webhook scheme", func(c *AuditConfig) {
+			c.Sinks = map[string]AuditSinkConfig{"webhook": {Enabled: true, URL: "ftp://example.com"}}
+		}},
+		{"webhook host", func(c *AuditConfig) {
+			c.Sinks = map[string]AuditSinkConfig{"webhook": {Enabled: true, URL: "https:///events"}}
+		}},
+		{"webhook timeout", func(c *AuditConfig) {
+			c.Sinks = map[string]AuditSinkConfig{"webhook": {Enabled: true, URL: "https://example.com", Timeout: -1}}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := AuditConfig{Enabled: true, SampleRate: 1, QueueSize: 10, BatchSize: 1, FlushInterval: 1, WriteTimeout: 1, ShutdownTimeout: 1}
+			tt.change(&c)
+			require.Error(t, c.validate())
+		})
+	}
+}
 
 func TestAuditLoadExplicitZeroAndLegacy(t *testing.T) {
 	base := "server:\n  http:\n    address: '127.0.0.1:0'\nbackends:\n  - name: mock\n    type: mock\n    enabled: true\n"
@@ -56,4 +88,16 @@ func TestAuditEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, cfg.Audit.Enabled)
 	require.Zero(t, cfg.Audit.SampleRate)
+}
+
+func TestAuditLegacyOverrideWarning(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("backends:\n  - name: mock\n    type: mock\n    enabled: true\nobservability:\n  logging:\n    auditLog: true\naudit:\n  enabled: false\n"), 0o600))
+	_, err := Load(path)
+	require.NoError(t, err)
+	require.Contains(t, logs.String(), "legacy observability.logging.auditLog is overridden")
 }

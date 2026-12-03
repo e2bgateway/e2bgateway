@@ -16,6 +16,8 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -363,6 +365,9 @@ func Load(configPath string) (*Config, error) {
 	if !v.InConfig("audit") && os.Getenv("E2BGW_AUDIT_ENABLED") == "" {
 		cfg.Audit.Enabled = cfg.Observability.Logging.AuditLog
 	}
+	if cfg.Observability.Logging.AuditLog && !cfg.Audit.Enabled {
+		slog.Warn("legacy observability.logging.auditLog is overridden by disabled audit configuration")
+	}
 
 	// Validate
 	if err := cfg.Validate(); err != nil {
@@ -481,6 +486,23 @@ func (c AuditSinkConfig) validate(name string) error {
 	}
 	if name == "file" && (c.Path == "" || c.MaxSizeMB <= 0 || c.MaxBackups < 0) {
 		return fmt.Errorf("invalid audit file configuration")
+	}
+	if name == "webhook" {
+		return c.validateWebhook()
+	}
+	if c.MaxRetries < 0 || c.MaxRetries > 10 {
+		return fmt.Errorf("audit maxRetries must be between 0 and 10")
+	}
+	return nil
+}
+
+func (c AuditSinkConfig) validateWebhook() error {
+	u, err := url.Parse(c.URL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("audit webhook requires an http(s) URL without credentials or fragment")
+	}
+	if c.Timeout < 0 {
+		return fmt.Errorf("audit webhook timeout must not be negative")
 	}
 	if c.MaxRetries < 0 || c.MaxRetries > 10 {
 		return fmt.Errorf("audit maxRetries must be between 0 and 10")

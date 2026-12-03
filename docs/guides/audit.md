@@ -151,12 +151,16 @@ Explicitly disable stdout to use another output alone. Disabling all sinks
 produces a startup warning. Configuration changes require a restart.
 When the new audit configuration is absent, the legacy
 `observability.logging.auditLog` switch enables audit with stdout.
+The output changes from the legacy zap log format to versioned `pkg/audit.Event`
+JSON. An explicit new audit configuration takes precedence; startup warns if it
+disables audit while the legacy flag is true.
 Environment overrides include `E2BGW_AUDIT_ENABLED`,
 `E2BGW_AUDIT_SAMPLERATE`, and `E2BGW_AUDIT_SINKS_WEBHOOK_URL`.
 
 Events describe gateway requests, including rejected mutations, control-plane
 lifecycle operations, exec and filesystem mutations passing through the envd
-proxy. Read-only filesystem RPCs are excluded. A WebSocket execution connection
+proxy. Successful read-only requests are excluded. HTTP 401/403 reads produce
+an `auth_failure` event. A WebSocket execution connection
 produces one summary when the connection ends. HTTP success describes the
 gateway result, not completion of a backend asynchronous task. Operations
 performed directly on a backend and backend-initiated expiration are outside

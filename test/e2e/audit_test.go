@@ -37,16 +37,31 @@ func TestE2E_AuditWebhookLifecycleAndFailure(t *testing.T) {
 	var mu sync.Mutex
 	var events []publicaudit.Event
 	var fail atomic.Bool
+	gate := make(chan struct{})
+	var release sync.Once
+	deleteBatch := make(chan struct{}, 1)
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if fail.Load() {
-			w.WriteHeader(503)
-			return
-		}
 		var batch struct {
 			Events []publicaudit.Event `json:"events"`
 		}
 		if json.NewDecoder(r.Body).Decode(&batch) != nil {
 			w.WriteHeader(400)
+			return
+		}
+		if fail.Load() {
+			for _, event := range batch.Events {
+				if event.Action == "kill" {
+					select {
+					case deleteBatch <- struct{}{}:
+					default:
+					}
+				}
+			}
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+			}
+			w.WriteHeader(503)
 			return
 		}
 		mu.Lock()
@@ -55,6 +70,7 @@ func TestE2E_AuditWebhookLifecycleAndFailure(t *testing.T) {
 		w.WriteHeader(204)
 	}))
 	defer receiver.Close()
+	defer release.Do(func() { close(gate) })
 	cfg := mockServerConfig()
 	cfg.Audit = config.AuditConfig{Enabled: true, SampleRate: 1, QueueSize: 32, BatchSize: 1, FlushInterval: time.Millisecond, WriteTimeout: time.Second, ShutdownTimeout: time.Second, Sinks: map[string]config.AuditSinkConfig{"webhook": {Enabled: true, URL: receiver.URL, MaxRetries: 1}}}
 	srv, err := server.New(cfg)
@@ -62,6 +78,7 @@ func TestE2E_AuditWebhookLifecycleAndFailure(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	defer func() { _ = srv.Stop(context.Background()) }()
+	defer release.Do(func() { close(gate) })
 	resp, err := http.Post(ts.URL+"/sandboxes", "application/json", strings.NewReader(`{"templateID":"base"}`))
 	require.NoError(t, err)
 	require.Equal(t, 201, resp.StatusCode)
@@ -75,11 +92,34 @@ func TestE2E_AuditWebhookLifecycleAndFailure(t *testing.T) {
 	client := &http.Client{Timeout: time.Second}
 	req, err := http.NewRequest("DELETE", ts.URL+"/sandboxes/"+created.SandboxID, nil)
 	require.NoError(t, err)
-	resp, err = client.Do(req)
-	require.NoError(t, err)
-	_, _ = io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
-	require.Equal(t, 204, resp.StatusCode)
+	type response struct {
+		status int
+		err    error
+	}
+	completed := make(chan response, 1)
+	go func() {
+		res, requestErr := client.Do(req)
+		if requestErr != nil {
+			completed <- response{err: requestErr}
+			return
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		completed <- response{status: res.StatusCode}
+	}()
+	select {
+	case <-deleteBatch:
+	case <-time.After(time.Second):
+		t.Fatal("delete batch not delivered")
+	}
+	select {
+	case got := <-completed:
+		require.NoError(t, got.err)
+		require.Equal(t, 204, got.status)
+	case <-time.After(time.Second):
+		t.Fatal("DELETE blocked on webhook response")
+	}
+	release.Do(func() { close(gate) })
 	mu.Lock()
 	defer mu.Unlock()
 	require.Equal(t, created.SandboxID, events[0].ResourceID)

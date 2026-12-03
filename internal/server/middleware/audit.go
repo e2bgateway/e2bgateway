@@ -48,6 +48,7 @@ func AuditEvents(manager *audit.Manager, metricsPath string) func(http.Handler) 
 			next.ServeHTTP(ww, r)
 			e := record.Snapshot()
 			classifyAudit(r, &e)
+			classifyAuthFailure(&e, ww.status)
 			if e.Action == "" {
 				return
 			}
@@ -91,9 +92,10 @@ func bounded(s string, n int) string {
 }
 
 const (
-	auditSandbox = "sandbox"
-	auditExec    = "exec"
-	auditWrite   = "write"
+	auditSandboxes = "sandboxes"
+	auditSandbox   = "sandbox"
+	auditExec      = "exec"
+	auditWrite     = "write"
 )
 
 func classifyAudit(r *http.Request, e *publicaudit.Event) {
@@ -121,12 +123,13 @@ func classifyDataPlane(r *http.Request, e *publicaudit.Event) bool {
 		}
 		return true
 	}
-	if strings.HasSuffix(path, "/ws") {
+	parts := auditPathParts(path)
+	if len(parts) == 3 && parts[0] == auditSandboxes && parts[2] == "ws" {
 		e.Action = auditExec
 		e.ResourceType = auditSandbox
 		return true
 	}
-	if strings.Contains(path, "filesystem.") || strings.Contains(path, "process.") {
+	if strings.HasPrefix(path, "/filesystem.Filesystem/") || strings.HasPrefix(path, "/process.Process/") {
 		method := path[strings.LastIndex(path, "/")+1:]
 		switch method {
 		case "Start", "SendInput", "SendSignal", "Update":
@@ -143,20 +146,20 @@ func classifyDataPlane(r *http.Request, e *publicaudit.Event) bool {
 }
 
 func classifyControlPlane(r *http.Request, e *publicaudit.Event) {
-	path := r.URL.Path
+	parts := auditPathParts(r.URL.Path)
 	if r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch && r.Method != http.MethodDelete {
 		return
 	}
-	if strings.HasSuffix(path, "/list") || strings.HasSuffix(path, "/status") {
+	if r.Method == http.MethodPost && auditReadRoute(parts) {
 		return
 	}
 	if e.ResourceType == "" {
 		switch {
-		case strings.Contains(path, "/sandboxes"):
+		case len(parts) > 0 && parts[0] == auditSandboxes:
 			e.ResourceType = auditSandbox
-		case strings.Contains(path, "/templates"):
+		case len(parts) > 0 && parts[0] == "templates":
 			e.ResourceType = "template"
-		case strings.Contains(path, "/warm-pools"):
+		case len(parts) > 0 && parts[0] == "warm-pools":
 			e.ResourceType = "warm_pool"
 		default:
 			e.ResourceType = "request"
@@ -169,34 +172,52 @@ func classifyControlPlane(r *http.Request, e *publicaudit.Event) {
 }
 
 func controlAction(r *http.Request, e *publicaudit.Event) string {
-	path := r.URL.Path
+	parts := auditPathParts(r.URL.Path)
+	if len(parts) >= 3 && parts[0] == auditSandboxes {
+		switch parts[2] {
+		case "commands", "processes", "code", "execute":
+			return auditExec
+		case "files", "filesystem":
+			return auditWrite
+		case "envs":
+			return "set_envs"
+		case "snapshots":
+			return "snapshot"
+		case "pause", "resume":
+			return parts[2]
+		case "timeout":
+			return "set_timeout"
+		case "access-token":
+			return "access_token"
+		}
+	}
 	switch {
-	case strings.Contains(path, "/processes/"):
-		return auditExec
-	case strings.Contains(path, "/envs"):
-		return "set_envs"
-	case strings.Contains(path, "/snapshots"):
-		return "snapshot"
-	case strings.Contains(path, "/commands"), strings.Contains(path, "/code"), strings.Contains(path, "/execute"):
-		return auditExec
-	case strings.Contains(path, "/files"), strings.Contains(path, "/filesystem"):
-		return auditWrite
-	case strings.HasSuffix(path, "/pause"):
-		return "pause"
-	case strings.HasSuffix(path, "/resume"):
-		return "resume"
-	case strings.HasSuffix(path, "/timeout"):
-		return "set_timeout"
-	case strings.HasSuffix(path, "/access-token"):
-		return "access_token"
 	case r.Method == http.MethodDelete:
 		if e.ResourceType == auditSandbox {
 			return "kill"
 		}
 		return "delete"
-	case r.Method == http.MethodPost && e.ResourceID == "":
+	case r.Method == http.MethodPost && len(parts) == 1:
 		return "create"
 	default:
 		return "update"
+	}
+}
+
+// Normalize only registered API prefixes; resource IDs remain opaque segments.
+func auditPathParts(path string) []string {
+	path = strings.TrimPrefix(path, "/api/v1/")
+	path = strings.TrimPrefix(path, "/v2/")
+	return strings.Split(strings.Trim(path, "/"), "/")
+}
+
+func auditReadRoute(parts []string) bool {
+	return (len(parts) == 4 && parts[0] == auditSandboxes && (parts[2] == "files" || parts[2] == "filesystem") && parts[3] == "list") ||
+		(len(parts) == 5 && parts[0] == "templates" && parts[2] == "builds" && parts[4] == "status")
+}
+
+func classifyAuthFailure(e *publicaudit.Event, status int) {
+	if e.Action == "" && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+		e.Action, e.ResourceType = "auth_failure", "request"
 	}
 }

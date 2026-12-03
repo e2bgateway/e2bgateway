@@ -99,10 +99,8 @@ audit:
     webhook:
       enabled: false
       url: https://audit.example.com/events
+      timeout: 5s
       maxRetries: 3
-    otlp:
-      enabled: false
-      endpoint: http://collector:4317
 ```
 
 显式关闭所有 sink 时视为无输出并启动告警，不偷偷启用 stdout。新 audit 配置存在时优先于旧 observability.logging.auditLog；新配置缺省时由旧字段映射全局开关并默认 stdout。配置解析须保留“未设置”和“显式 false/0”的区别，尤其 sampleRate=0 不得被默认值覆盖。最终默认行为以现有配置加载与测试为基线，不因新增示例擅自改变。
