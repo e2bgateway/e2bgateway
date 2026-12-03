@@ -83,7 +83,7 @@ func TestAuditEvents_ReadRejectionsAndResourceNames(t *testing.T) {
 	}
 }
 
-func TestAuditEvents_ForwardedIPv6(t *testing.T) {
+func TestAuditEvents_ForwardedHeadersCannotOverridePeer(t *testing.T) {
 	for _, header := range []string{"X-Forwarded-For", "X-Real-Ip"} {
 		t.Run(header, func(t *testing.T) {
 			sink := &eventSink{}
@@ -93,11 +93,12 @@ func TestAuditEvents_ForwardedIPv6(t *testing.T) {
 			r.Use(RealIP, AuditEvents(m, "/metrics"))
 			r.Post("/sandboxes", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(201) })
 			req := httptest.NewRequest("POST", "/sandboxes", nil)
+			req.RemoteAddr = "[2001:db8::2]:1234"
 			req.Header.Set(header, "2001:db8::1")
 			r.ServeHTTP(httptest.NewRecorder(), req)
 			require.NoError(t, m.Close(context.Background()))
 			require.Len(t, sink.events, 1)
-			require.Equal(t, "2001:db8::1", sink.events[0].SourceIP)
+			require.Equal(t, "2001:db8::2", sink.events[0].SourceIP)
 		})
 	}
 }
@@ -111,11 +112,42 @@ func TestAuditEvents_InvalidForwardedSourceIP(t *testing.T) {
 		r.Use(RealIP, AuditEvents(m, "/metrics"))
 		r.Get("/sandboxes", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) })
 		req := httptest.NewRequest("GET", "/sandboxes", nil)
+		req.RemoteAddr = "192.0.2.2:1234"
 		req.Header.Set("X-Forwarded-For", value)
 		r.ServeHTTP(httptest.NewRecorder(), req)
 		require.NoError(t, m.Close(context.Background()))
 		require.Len(t, sink.events, 1)
-		require.Empty(t, sink.events[0].SourceIP)
+		require.Equal(t, "192.0.2.2", sink.events[0].SourceIP)
+	}
+}
+
+func TestAuditEvents_PeerAcrossMiddlewareOrdering(t *testing.T) {
+	for _, order := range []string{"audit-first", "realip-first", "repeated-realip", "no-realip"} {
+		t.Run(order, func(t *testing.T) {
+			sink := &eventSink{}
+			m, err := audit.New(audit.Config{Enabled: true, SampleRate: 1}, map[string]publicaudit.Sink{"test": sink})
+			require.NoError(t, err)
+			r := chi.NewRouter()
+			switch order {
+			case "audit-first":
+				r.Use(AuditEvents(m, "/metrics"), RealIP)
+			case "realip-first":
+				r.Use(RealIP, AuditEvents(m, "/metrics"))
+			case "repeated-realip":
+				r.Use(RealIP, RealIP, AuditEvents(m, "/metrics"))
+			default:
+				r.Use(AuditEvents(m, "/metrics"))
+			}
+			r.Post("/sandboxes", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(201) })
+			req := httptest.NewRequest("POST", "/sandboxes", nil)
+			req.RemoteAddr = "192.0.2.2:1234"
+			req.Header.Set("X-Forwarded-For", "198.51.100.1, 198.51.100.2")
+			req.Header.Set("X-Real-Ip", "203.0.113.1")
+			r.ServeHTTP(httptest.NewRecorder(), req)
+			require.NoError(t, m.Close(context.Background()))
+			require.Len(t, sink.events, 1)
+			require.Equal(t, "192.0.2.2", sink.events[0].SourceIP)
+		})
 	}
 }
 

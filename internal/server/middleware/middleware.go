@@ -15,6 +15,7 @@
 package middleware
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -47,9 +48,15 @@ func init() {
 	logger, _ = zap.NewProduction()
 }
 
-// RealIP extracts the real client IP from proxy headers.
+type socketPeerKey struct{}
+
+// RealIP extracts the real client IP from proxy headers, preserving the socket
+// peer separately for audit attribution. Forwarded headers are not trusted there.
 func RealIP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := r.Context().Value(socketPeerKey{}).(string); !ok {
+			r = r.WithContext(context.WithValue(r.Context(), socketPeerKey{}, r.RemoteAddr))
+		}
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			parts := strings.SplitN(xff, ",", 2)
 			if ip := strings.TrimSpace(parts[0]); ip != "" {

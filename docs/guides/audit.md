@@ -169,7 +169,10 @@ this capture boundary.
 Each event contains `schema_version`, `event_id`, UTC `timestamp`, `request_id`,
 `tenant`, a hashed `api_key_id`, `method`, `path` (a route pattern),
 `resource_type`, `resource_id`, `action`, `backend`, `status`, `latency_ms`,
-`source_ip`, `user_agent`, and `outcome`. Fields unavailable at the time of
+`source_ip`, `user_agent`, and `outcome`. `source_ip` is the normalized socket
+peer IP, not a value from `X-Forwarded-For` or `X-Real-IP`. Behind a reverse
+proxy it identifies that proxy; trusted-proxy attribution is not configured.
+Fields unavailable at the time of
 failure may be absent. Request bodies, env values, code, file contents,
 credentials, response bodies and URL query strings are not captured. User
 controlled metadata is length-limited; JSON encoding escapes line breaks.

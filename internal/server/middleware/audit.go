@@ -43,6 +43,10 @@ func AuditEvents(manager *audit.Manager, metricsPath string) func(http.Handler) 
 				return
 			}
 			start := time.Now()
+			peer, ok := r.Context().Value(socketPeerKey{}).(string)
+			if !ok {
+				peer = r.RemoteAddr
+			}
 			ctx, record := audit.WithRecord(r.Context())
 			r = r.WithContext(ctx)
 			ww := &statusWriter{ResponseWriter: w, status: http.StatusOK}
@@ -64,7 +68,7 @@ func AuditEvents(manager *audit.Manager, metricsPath string) func(http.Handler) 
 				e.Path = "unmatched"
 			}
 			e.Status, e.LatencyMS = ww.status, time.Since(start).Milliseconds()
-			e.SourceIP = auditSourceIP(r.RemoteAddr)
+			e.SourceIP = auditSourceIP(peer)
 			e.UserAgent = bounded(r.UserAgent(), 512)
 			e.ResourceID, e.Tenant, e.Backend = bounded(e.ResourceID, 256), bounded(e.Tenant, 256), bounded(e.Backend, 128)
 			if e.APIKeyID != "" {
