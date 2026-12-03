@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -63,7 +64,7 @@ func AuditEvents(manager *audit.Manager, metricsPath string) func(http.Handler) 
 				e.Path = "unmatched"
 			}
 			e.Status, e.LatencyMS = ww.status, time.Since(start).Milliseconds()
-			e.SourceIP, _, _ = net.SplitHostPort(r.RemoteAddr)
+			e.SourceIP = auditSourceIP(r.RemoteAddr)
 			e.UserAgent = bounded(r.UserAgent(), 512)
 			e.ResourceID, e.Tenant, e.Backend = bounded(e.ResourceID, 256), bounded(e.Tenant, 256), bounded(e.Backend, 128)
 			if e.APIKeyID != "" {
@@ -89,6 +90,22 @@ func bounded(s string, n int) string {
 		return strings.ToValidUTF8(s[:n], "")
 	}
 	return strings.ToValidUTF8(s, "")
+}
+
+// Only retain normalized IP addresses, never arbitrary forwarded header text.
+func auditSourceIP(remote string) string {
+	if len(remote) > 128 {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		return ""
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return ""
+	}
+	return addr.WithZone("").String()
 }
 
 const (

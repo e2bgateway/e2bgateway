@@ -18,12 +18,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/e2bgateway/e2bgateway/internal/config"
+	"github.com/e2bgateway/e2bgateway/internal/metrics"
 	publicaudit "github.com/e2bgateway/e2bgateway/pkg/audit"
 )
 
@@ -169,5 +172,95 @@ func TestManager_ShutdownCancelsBlockedSink(t *testing.T) {
 	case <-m.workers[0].done:
 	case <-time.After(time.Second):
 		t.Fatal("worker failed to stop after cancellation")
+	}
+}
+
+func auditMetricsText() string {
+	w := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	return w.Body.String()
+}
+
+func TestManager_SamplingIsNotDeliveryLoss(t *testing.T) {
+	metrics.Init(config.MetricsConfig{Enabled: true, Prefix: "sampling"}, metrics.Sources{})
+	t.Cleanup(metrics.Reset)
+	cfg := testConfig()
+	cfg.SampleRate = 0
+	m, err := New(cfg, map[string]publicaudit.Sink{"test": &recordingSink{}, "other": &recordingSink{}})
+	require.NoError(t, err)
+	m.Publish(publicaudit.Event{})
+	require.NoError(t, m.Close(context.Background()))
+	text := auditMetricsText()
+	require.Contains(t, text, `sampling_audit_sampled_out_total 1`)
+	require.NotContains(t, text, "sampling_audit_dropped_total{")
+}
+
+func TestWorker_CancellationCountsPartialBatch(t *testing.T) {
+	metrics.Init(config.MetricsConfig{Enabled: true, Prefix: "cancel"}, metrics.Sources{})
+	t.Cleanup(metrics.Reset)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := testConfig()
+	cfg.BatchSize = 10
+	cfg.FlushInterval = time.Hour
+	w := &worker{name: "test", sink: &recordingSink{}, queue: make(chan publicaudit.Event, 2), cfg: cfg, done: make(chan struct{}), stopCh: make(chan struct{}), wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel}
+	w.enqueue(publicaudit.Event{EventID: "one"})
+	w.enqueue(publicaudit.Event{EventID: "two"})
+	go w.run()
+	require.Eventually(t, func() bool { return len(w.queue) == 0 }, time.Second, time.Millisecond)
+	cancel()
+	select {
+	case <-w.done:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not stop")
+	}
+	require.Contains(t, auditMetricsText(), `cancel_audit_dropped_total{reason="shutdown_timeout",sink="test"} 2`)
+}
+
+func TestManager_ShutdownAccountsEachEventOnce(t *testing.T) {
+	for _, canceled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canceled=%t", canceled), func(t *testing.T) {
+			metrics.Init(config.MetricsConfig{Enabled: true, Prefix: "shutdown"}, metrics.Sources{})
+			t.Cleanup(metrics.Reset)
+			gate := make(chan struct{})
+			s := &recordingSink{gate: gate, entered: make(chan struct{})}
+			cfg := testConfig()
+			cfg.BatchSize = 2
+			cfg.FlushInterval = time.Hour
+			m, err := New(cfg, map[string]publicaudit.Sink{"test": s})
+			require.NoError(t, err)
+			m.Publish(publicaudit.Event{EventID: "one"})
+			m.Publish(publicaudit.Event{EventID: "two"})
+			select {
+			case <-s.entered:
+			case <-time.After(time.Second):
+				t.Fatal("sink did not start")
+			}
+			m.Publish(publicaudit.Event{EventID: "three"})
+			m.Publish(publicaudit.Event{EventID: "four"})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if canceled {
+				cancel()
+				require.ErrorIs(t, m.Close(ctx), context.Canceled)
+			} else {
+				close(gate)
+				require.NoError(t, m.Close(ctx))
+			}
+			select {
+			case <-m.workers[0].done:
+			case <-time.After(time.Second):
+				t.Fatal("worker did not stop")
+			}
+			text := auditMetricsText()
+			if canceled {
+				require.Empty(t, s.snapshot())
+				require.Contains(t, text, `shutdown_audit_dropped_total{reason="write_failed",sink="test"} 2`)
+				require.Contains(t, text, `shutdown_audit_dropped_total{reason="shutdown_timeout",sink="test"} 2`)
+			} else {
+				require.Len(t, s.snapshot(), 4)
+				require.NotContains(t, text, "shutdown_audit_dropped_total{")
+			}
+		})
 	}
 }

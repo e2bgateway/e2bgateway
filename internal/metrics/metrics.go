@@ -67,6 +67,7 @@ type Metrics struct {
 	warmPoolAcquire *prometheus.CounterVec
 	tlsReloads      *prometheus.CounterVec
 	auditDropped    *prometheus.CounterVec
+	auditSampledOut prometheus.Counter
 	auditWrites     *prometheus.CounterVec
 	auditDepth      *prometheus.GaugeVec
 	auditDuration   *prometheus.HistogramVec
@@ -161,6 +162,7 @@ func Init(cfg config.MetricsConfig, src Sources) *Metrics {
 		Help: "L2 (Redis) operation failures causing degradation, by cache instance.",
 	}, []string{cacheLabel})
 	m.auditDropped = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "audit_dropped_total", Help: "Audit events discarded per sink and reason."}, []string{sinkLabel, "reason"})
+	m.auditSampledOut = prometheus.NewCounter(prometheus.CounterOpts{Namespace: ns, Name: "audit_sampled_out_total", Help: "Audit events intentionally skipped by sampling before sink fanout."})
 	m.auditWrites = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "audit_events_total", Help: "Audit delivery outcomes per sink."}, []string{sinkLabel, "result"})
 	m.auditDepth = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: ns, Name: "audit_queue_depth", Help: "Pending audit events per sink."}, []string{sinkLabel})
 	m.auditDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: ns, Name: "audit_write_duration_seconds", Help: "Audit batch write latency.", Buckets: latencyBuckets}, []string{sinkLabel})
@@ -168,9 +170,16 @@ func Init(cfg config.MetricsConfig, src Sources) *Metrics {
 	m.reg.MustRegister(m.httpRequests, m.httpDuration, m.lifecycle,
 		m.envdRequests, m.envdDuration, m.tokenFailures, m.warmPoolAcquire,
 		m.tlsReloads, m.cacheL1Hits, m.cacheL2Hits, m.cacheMisses,
-		m.cacheInvalidations, m.cacheL2Errors, m.auditDropped, m.auditWrites, m.auditDepth, m.auditDuration, m)
+		m.cacheInvalidations, m.cacheL2Errors, m.auditDropped, m.auditSampledOut, m.auditWrites, m.auditDepth, m.auditDuration, m)
 	global.Store(m)
 	return m
+}
+
+// RecordAuditSampledOut counts intentional sampling skips before sink fanout.
+func RecordAuditSampledOut() {
+	if m := global.Load(); m != nil {
+		m.auditSampledOut.Inc()
+	}
 }
 
 // RecordAuditDrop accounts for audit events that cannot be delivered.

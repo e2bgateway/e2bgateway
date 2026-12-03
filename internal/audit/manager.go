@@ -117,9 +117,7 @@ func (m *Manager) Publish(event publicaudit.Event) {
 		return
 	}
 	if !Sample(m.cfg.SampleRate) {
-		for _, w := range m.workers {
-			metrics.RecordAuditDrop(w.name, "sampled_out", 1)
-		}
+		metrics.RecordAuditSampledOut()
 		return
 	}
 	if event.EventID == "" {
@@ -157,7 +155,6 @@ func (m *Manager) Close(ctx context.Context) error {
 		case <-w.done:
 		case <-ctx.Done():
 			w.cancel()
-			metrics.RecordAuditDrop(w.name, "shutdown_timeout", len(w.queue))
 			if first == nil {
 				first = ctx.Err()
 			}
@@ -233,6 +230,16 @@ func (w *worker) run() {
 	ticker := time.NewTicker(w.cfg.FlushInterval)
 	defer ticker.Stop()
 	batch := make([]publicaudit.Event, 0, w.cfg.BatchSize)
+	// The worker owns both queue consumption and its local batch. Account for
+	// leftovers here, after any in-flight write, rather than racing Close's
+	// cancellation with consumption and counting the same event twice.
+	defer func() {
+		if w.ctx.Err() != nil {
+			if n := len(batch) + len(w.queue); n > 0 {
+				metrics.RecordAuditDrop(w.name, "shutdown_timeout", n)
+			}
+		}
+	}()
 	var lastWarning time.Time
 	flush := func() {
 		if len(batch) == 0 {

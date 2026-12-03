@@ -18,6 +18,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -97,6 +98,38 @@ func TestAuditEvents_ForwardedIPv6(t *testing.T) {
 			require.NoError(t, m.Close(context.Background()))
 			require.Len(t, sink.events, 1)
 			require.Equal(t, "2001:db8::1", sink.events[0].SourceIP)
+		})
+	}
+}
+
+func TestAuditEvents_InvalidForwardedSourceIP(t *testing.T) {
+	for _, value := range []string{"not-an-ip", "1.2.3.4:5678", "[::1]", strings.Repeat("x", 1<<20)} {
+		sink := &eventSink{}
+		m, err := audit.New(audit.Config{Enabled: true, SampleRate: 1}, map[string]publicaudit.Sink{"test": sink})
+		require.NoError(t, err)
+		r := chi.NewRouter()
+		r.Use(RealIP, AuditEvents(m, "/metrics"))
+		r.Get("/sandboxes", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) })
+		req := httptest.NewRequest("GET", "/sandboxes", nil)
+		req.Header.Set("X-Forwarded-For", value)
+		r.ServeHTTP(httptest.NewRecorder(), req)
+		require.NoError(t, m.Close(context.Background()))
+		require.Len(t, sink.events, 1)
+		require.Empty(t, sink.events[0].SourceIP)
+	}
+}
+
+func TestAuditSourceIP(t *testing.T) {
+	for _, tc := range []struct{ remote, want string }{
+		{"192.0.2.1:1234", "192.0.2.1"},
+		{"[2001:0db8:0:0::1]:1234", "2001:db8::1"},
+		{"[fe80::1%eth0]:1234", "fe80::1"},
+		{"", ""},
+		{"192.0.2.1", ""},
+		{"invalid:1234", ""},
+	} {
+		t.Run(tc.remote, func(t *testing.T) {
+			require.Equal(t, tc.want, auditSourceIP(tc.remote))
 		})
 	}
 }

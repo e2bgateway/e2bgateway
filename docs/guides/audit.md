@@ -215,6 +215,8 @@ and Retry-After scheduling are not currently implemented.
 Metrics use the configured Prometheus prefix (default `e2bgw`):
 
 - `audit_events_total{sink,result}` counts delivery successes and failures.
+- `audit_sampled_out_total` counts intentional sampling skips once per event,
+  before sink fanout; sampling does not count as a delivery drop.
 - `audit_dropped_total{sink,reason}` counts queue overflow, failed batches and
   pending events abandoned at shutdown timeout.
 - `audit_queue_depth{sink}` reports pending queue size.
