@@ -1,0 +1,35 @@
+groups:
+  - name: __GROUP__
+    rules:
+      - alert: E2BGatewayHigh5xxRatio
+        expr: >-
+          sum by (namespace, service) (rate(e2bgw_http_requests_total{__SCOPE__,status=~"5.."}[5m]))
+          / (sum by (namespace, service) (rate(e2bgw_http_requests_total{__SCOPE__}[5m])) > 0) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: E2BGateway HTTP 5xx ratio is above 5%
+      - alert: E2BGatewayBackendUnhealthy
+        expr: e2bgw_backend_health{__SCOPE__} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: E2BGateway routing health check failed for {{ $labels.backend }}
+          description: Check the gateway /readyz response and backend connectivity.
+      - alert: E2BGatewayCertificateExpiringSoon
+        expr: e2bgw_tls_certificate_expiry_timestamp_seconds{__SCOPE__} - time() < 7 * 24 * 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: E2BGateway HTTPS certificate expires in less than 7 days
+      - alert: E2BGatewayRedisSessionStoreUnavailable
+        expr: e2bgw_session_store_redis_up{__SCOPE__} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: E2BGateway cannot reach its Redis session store
+          description: Check Redis availability and connectivity from the gateway pod.

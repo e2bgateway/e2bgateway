@@ -49,7 +49,7 @@ func TestMetricsMiddlewareCountsRequests(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/anything", nil))
 
 	body := scrape(t)
-	if !strings.Contains(body, `e2bgw_http_requests_total{method="GET",route="unmatched",status="418"}`) {
+	if !strings.Contains(body, `e2bgw_http_requests_total{backend="",method="GET",route="unmatched",status="418"}`) {
 		t.Errorf("expected request counter, got:\n%s", body)
 	}
 }
@@ -96,7 +96,7 @@ func TestMetricsMiddlewareSkipsCustomScrapePath(t *testing.T) {
 	// Exactly one counted request after the non-scrape call.
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/other", nil))
 	body := scrape(t)
-	if !strings.Contains(body, `e2bgw_http_requests_total{method="GET",route="unmatched",status="200"} 1`) {
+	if !strings.Contains(body, `e2bgw_http_requests_total{backend="",method="GET",route="unmatched",status="200"} 1`) {
 		t.Errorf("expected exactly one counted request, got:\n%s", body)
 	}
 }
@@ -109,7 +109,7 @@ func TestMetricsMiddlewareCountsRecoveredPanics(t *testing.T) {
 		panic("boom")
 	})))
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/panic", nil))
-	if !strings.Contains(scrape(t), `e2bgw_http_requests_total{method="GET",route="unmatched",status="500"}`) {
+	if !strings.Contains(scrape(t), `e2bgw_http_requests_total{backend="",method="GET",route="unmatched",status="500"}`) {
 		t.Error("recovered panic must be recorded as 500")
 	}
 }
@@ -125,5 +125,5 @@ func TestMetricsMiddlewareCountsAbortedTransfers(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/download", nil))
 	})
 	require.Equal(t, "partial", rec.Body.String())
-	require.Contains(t, scrape(t), `e2bgw_http_requests_total{method="GET",route="unmatched",status="500"} 1`)
+	require.Contains(t, scrape(t), `e2bgw_http_requests_total{backend="",method="GET",route="unmatched",status="500"} 1`)
 }

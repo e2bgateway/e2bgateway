@@ -1,0 +1,14 @@
+{{- if and .Values.config.observability.metrics.enabled .Values.monitoring.dashboard.enabled }}
+{{- $name := include "e2bgateway.fullname" . }}
+{{- $prefix := include "e2bgateway.metricsPrefix" . }}
+{{- $uid := printf "%s/%s" .Release.Namespace $name | sha256sum | trunc 12 | printf "e2bgw-%s" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-dashboard" ($name | trunc 53 | trimSuffix "-") }}
+  labels:
+    {{- merge (include "e2bgateway.labels" . | fromYaml) .Values.monitoring.dashboard.labels | toYaml | nindent 4 }}
+data:
+  {{ $uid }}.json: |-
+    {{- .Files.Get "monitoring/e2bgateway.json" | replace "e2bgw_" (printf "%s_" $prefix) | replace "e2bgateway-overview" $uid | replace `"title": "E2BGateway"` (printf `"title": "E2BGateway (%s/%s)"` .Release.Namespace $name) | nindent 4 }}
+{{- end }}

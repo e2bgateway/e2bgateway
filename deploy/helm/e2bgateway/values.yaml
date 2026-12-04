@@ -241,3 +241,20 @@ existingSecret: ""
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# Optional integration with an existing Prometheus Operator and Grafana sidecar.
+monitoring:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    # Match your Prometheus serviceMonitorSelector (for example release: monitoring).
+    labels: {}
+  prometheusRule:
+    enabled: false
+    # Match your Prometheus ruleSelector.
+    labels: {}
+  dashboard:
+    enabled: false
+    # Match the Grafana dashboards sidecar's label and labelValue.
+    labels:
+      grafana_dashboard: "1"

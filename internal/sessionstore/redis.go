@@ -59,10 +59,11 @@ func New(cfg config.SessionStoreConfig) (Store, error) {
 				"op", "session_store_init", "addr", cfg.Addr)
 		}
 		client := redis.NewClient(&redis.Options{
-			Addr:      addr,
-			Password:  cfg.Password,
-			DB:        cfg.DB,
-			TLSConfig: tlsCfg,
+			Addr:                  addr,
+			Password:              cfg.Password,
+			DB:                    cfg.DB,
+			TLSConfig:             tlsCfg,
+			ContextTimeoutEnabled: true,
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -79,6 +80,14 @@ func New(cfg config.SessionStoreConfig) (Store, error) {
 // NewRedisWithClient builds a redisStore around an existing client (test seam).
 func NewRedisWithClient(client redis.UniversalClient, keyPrefix string) Store {
 	return &redisStore{client: client, prefix: keyPrefix}
+}
+
+// Healthy probes Redis on a scrape even when the gateway is idle. The short
+// timeout keeps a degraded store from preventing collection of other metrics.
+func (r *redisStore) Healthy() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return r.client.Ping(ctx).Err() == nil
 }
 
 func (r *redisStore) key(k string) string { return r.prefix + k }

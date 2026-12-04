@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/e2bgateway/e2bgateway/internal/adapter"
+	"github.com/e2bgateway/e2bgateway/internal/metrics"
 )
 
 // resolveAdapterForSandbox finds the adapter that owns a specific sandbox.
@@ -39,6 +40,7 @@ func resolveAdapterForSandbox(ctx context.Context, registry *adapter.Registry, s
 			lookupErr = fmt.Errorf("reading sandbox routing: %w", err)
 		} else if ok {
 			if a, ok := registry.Get(backendName); ok {
+				metrics.SetBackend(ctx, a.Name())
 				return a, nil
 			}
 		}
@@ -48,6 +50,7 @@ func resolveAdapterForSandbox(ctx context.Context, registry *adapter.Registry, s
 	for _, a := range registry.List() {
 		_, err := a.GetSandbox(ctx, sandboxID)
 		if err == nil {
+			metrics.SetBackend(ctx, a.Name())
 			return a, nil
 		}
 		if !isSandboxNotFound(err) {
