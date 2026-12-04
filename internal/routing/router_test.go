@@ -17,11 +17,16 @@ package routing
 import (
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/e2bgateway/e2bgateway/internal/adapter"
 	"github.com/e2bgateway/e2bgateway/internal/config"
+	"github.com/e2bgateway/e2bgateway/internal/metrics"
 	"github.com/e2bgateway/e2bgateway/internal/sessionstore"
 )
 
@@ -339,4 +344,36 @@ func TestRouter_IsHealthy(t *testing.T) {
 	if !r.isHealthy("unknown") {
 		t.Error("expected unknown backend to be assumed healthy")
 	}
+}
+
+func TestHealthChecksCountTransitions(t *testing.T) {
+	reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
+	a := &stubAdapter{name: "mock", healthy: true}
+	require.NoError(t, reg.Register(a))
+	router := NewRouter(config.RoutingConfig{HealthCheck: config.HealthCheckConfig{
+		UnhealthyThreshold: 2, HealthyThreshold: 2,
+	}}, reg)
+	t.Cleanup(router.Stop)
+	metrics.Init(config.MetricsConfig{Enabled: true}, metrics.Sources{BackendHealth: router.GetHealthStatus})
+	t.Cleanup(metrics.Reset)
+	scrape := func() string {
+		rec := httptest.NewRecorder()
+		metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		return rec.Body.String()
+	}
+	router.checkAllBackends(time.Second)
+	a.healthy = false
+	router.checkAllBackends(time.Second)
+	require.Contains(t, scrape(), `e2bgw_backend_health_transitions_total{backend="mock",to="unhealthy"} 0`+"\n")
+	for range 3 {
+		router.checkAllBackends(time.Second)
+	}
+	require.Contains(t, scrape(), `e2bgw_backend_health_transitions_total{backend="mock",to="unhealthy"} 1`)
+	a.healthy = true
+	router.checkAllBackends(time.Second)
+	require.Contains(t, scrape(), `e2bgw_backend_health_transitions_total{backend="mock",to="healthy"} 0`+"\n")
+	for range 3 {
+		router.checkAllBackends(time.Second)
+	}
+	require.Contains(t, scrape(), `e2bgw_backend_health_transitions_total{backend="mock",to="healthy"} 1`)
 }

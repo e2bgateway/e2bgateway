@@ -82,6 +82,7 @@ func (s *Server) envdProxyHandler() http.Handler {
 		if s.registry.SandboxBackend() != nil {
 			name, found, err := s.registry.SandboxBackend().Get(r.Context(), sandboxID)
 			if err != nil {
+				metrics.RecordEnvdProxyFailure("", "routing_lookup")
 				slog.Error("session store error during sandbox routing lookup", "op", "routing_get", "sandboxID", sandboxID, "error", err)
 				http.Error(w, `{"code":502,"message":"sandbox routing lookup failed"}`, http.StatusBadGateway)
 				return
@@ -120,6 +121,7 @@ func (s *Server) envdProxyHandler() http.Handler {
 		if err != nil {
 			// Store/backend outage — distinct from a credential failure so
 			// clients don't discard good tokens during a transient fault.
+			metrics.RecordEnvdProxyFailure(backendName, "token_validation")
 			slog.Error("access token validation failed", "op", "validate_token", "sandboxID", sandboxID, "backend", backendName, "error", err)
 			http.Error(w, `{"code":502,"message":"token validation unavailable"}`, http.StatusBadGateway)
 			return
@@ -132,17 +134,19 @@ func (s *Server) envdProxyHandler() http.Handler {
 
 		envdURL, _, err := a.GetEnvdEndpoint(r.Context(), sandboxID)
 		if err != nil {
+			metrics.RecordEnvdProxyFailure(backendName, "endpoint_lookup")
 			http.Error(w, fmt.Sprintf(`{"code":502,"message":"%s"}`, err.Error()), http.StatusBadGateway)
 			return
 		}
 
 		target, err := url.Parse(envdURL)
 		if err != nil {
+			metrics.RecordEnvdProxyFailure(backendName, "invalid_endpoint")
 			http.Error(w, `{"code":500,"message":"invalid envd endpoint"}`, http.StatusInternalServerError)
 			return
 		}
 
-		proxy := newEnvdReverseProxy(target, token)
+		proxy := newEnvdReverseProxy(target, token, backendName)
 
 		// proxy.ErrorHandler writes its 502 through ww as well, so the wrapper
 		// captures every response without double-recording.
@@ -160,7 +164,7 @@ func (s *Server) envdProxyHandler() http.Handler {
 // sets Director, and ServeHTTP rejects a proxy that has both Director and
 // Rewrite set ("must have exactly one of Director or Rewrite"). The
 // Rewrite-only form is the modern replacement for the Director logic.
-func newEnvdReverseProxy(target *url.URL, token string) *httputil.ReverseProxy {
+func newEnvdReverseProxy(target *url.URL, token, backend string) *httputil.ReverseProxy {
 	proxy := &httputil.ReverseProxy{Transport: traceEnvdTransport{base: envdProxyTransport}}
 
 	// Rewrite adapts the incoming request for the upstream envd service.
@@ -180,6 +184,7 @@ func newEnvdReverseProxy(target *url.URL, token string) *httputil.ReverseProxy {
 
 	// ErrorHandler returns a JSON error instead of plain text.
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+		metrics.RecordEnvdProxyFailure(backend, "upstream_proxy")
 		http.Error(w, fmt.Sprintf(`{"code":502,"message":"envd proxy error: %s"}`, err.Error()), http.StatusBadGateway)
 	}
 	return proxy

@@ -15,6 +15,7 @@
 package middleware_test
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -125,5 +126,32 @@ func TestMetricsMiddlewareCountsAbortedTransfers(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/download", nil))
 	})
 	require.Equal(t, "partial", rec.Body.String())
+	require.Contains(t, scrape(t), `e2bgw_http_body_bytes_total{backend="",direction="response",route="unmatched"} 7`)
 	require.Contains(t, scrape(t), `e2bgw_http_requests_total{backend="",method="GET",route="unmatched",status="500"} 1`)
+}
+
+func TestMetricsMiddlewareCountsBodyBytes(t *testing.T) {
+	initMetrics(t)
+	h := gwmiddleware.Metrics("")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		metrics.SetBackend(r.Context(), "mock")
+		// Read only part of the body to distinguish actual reads from Content-Length.
+		var read [3]byte
+		_, err := io.ReadFull(r.Body, read[:])
+		require.NoError(t, err)
+		require.Equal(t, "abc", string(read[:]))
+		_, err = io.WriteString(w, "first")
+		require.NoError(t, err)
+		require.NoError(t, http.NewResponseController(w).Flush())
+		_, err = io.WriteString(w, "last")
+		require.NoError(t, err)
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/private", strings.NewReader("abcdefgh"))
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, req)
+	require.True(t, res.Flushed)
+	require.Equal(t, "firstlast", res.Body.String())
+	body := scrape(t)
+	require.Contains(t, body, `e2bgw_http_body_bytes_total{backend="mock",direction="request",route="unmatched"} 3`)
+	require.Contains(t, body, `e2bgw_http_body_bytes_total{backend="mock",direction="response",route="unmatched"} 9`)
+	require.NotContains(t, body, "/private")
 }

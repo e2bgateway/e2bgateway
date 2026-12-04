@@ -44,11 +44,15 @@ The metric names in this table omit the `e2bgw_` prefix. Histograms also expose 
 |---|---|---|---|
 | `http_requests_total` | Counter | `backend`, `route`, `method`, `status` | Completed gateway HTTP requests. |
 | `http_request_duration_seconds` | Histogram | `backend`, `route`, `method` | Gateway HTTP request duration. |
+| `http_body_bytes_total` | Counter | `backend`, `route`, `direction` | HTTP body bytes read by the handler (`request`) or accepted by the response writer (`response`), recorded at handler completion. |
+| `websocket_active_connections` | Gauge | `backend` | Active gateway code execution WebSocket connections after a successful upgrade. |
 | `sandbox_lifecycle_total` | Counter | `backend`, `operation`, `result` | Sandbox create, delete, pause and resume outcomes. |
 | `sandbox_active` | Gauge | `backend` | Active sandboxes tracked by the gateway. |
 | `backend_health` | Gauge | `backend` | Routing health checker result (1 healthy, 0 unhealthy). |
+| `backend_health_transitions_total` | Counter | `backend`, `to` | Routing health state changes after the configured thresholds are met (`healthy`, `unhealthy`). |
 | `envd_proxy_requests_total` | Counter | `backend`, `status_class` | Proxied envd responses by HTTP status class. |
 | `envd_proxy_duration_seconds` | Histogram | `backend` | Time spent serving envd proxy responses. |
+| `envd_proxy_failures_total` | Counter | `backend`, `reason` | Failures raised by the gateway while routing or reverse-proxying envd requests. |
 | `access_token_validation_failures_total` | Counter | `backend`, `reason` | envd token rejections for missing or invalid credentials. |
 | `rate_limit_rejections_total` | Counter | — | Requests denied by the gateway rate limiter. |
 | `warm_pool_acquire_total` | Counter | `backend`, `result` | Warm pool routing or acquisition outcome (`hit`, `miss`, `fallback`, `bypass`). The meaning of `hit` depends on the backend. |
@@ -61,7 +65,11 @@ The metric names in this table omit the `e2bgw_` prefix. Histograms also expose 
 | `cache_invalidations_total` | Counter | `cache` | Remote invalidation messages applied to the in-memory tier. |
 | `cache_l2_errors_total` | Counter | `cache` | Redis cache operation failures that led to degraded operation. |
 
-Counters with labels and histograms appear after the gateway observes the corresponding operation. Aggregate across `backend` with `sum` when you need a gateway-wide rate. Per-tenant usage panels depend on the usage metering work in #115.
+Most labeled counters and histograms appear after the gateway observes the corresponding operation. Known backends start with zero health transitions and active WebSocket connections. Aggregate across `backend` with `sum` when you need a gateway-wide rate. Per-tenant usage panels depend on the usage metering work in #115.
+
+HTTP body byte counts cover payload handled by the gateway. They exclude headers, HTTP framing, WebSocket frames, unread request data, and the response body suppressed for `HEAD`. Use `rate()` to graph bytes per second. The WebSocket gauge tracks the gateway code execution endpoint and can be summed across replicas. Health transitions are local observations, so multiple replicas can report the same backend state change.
+
+The envd proxy failure reasons are `routing_lookup` (session store error during backend lookup), `token_validation` (adapter or session store error during validation), `endpoint_lookup` (adapter failed to resolve the endpoint), `invalid_endpoint` (endpoint URL parse error), and `upstream_proxy` (reverse proxy error handler invoked). Use `access_token_validation_failures_total` for missing or invalid credentials and `envd_proxy_requests_total` for status classes of responses handled by the reverse proxy.
 
 ## Alerts
 
