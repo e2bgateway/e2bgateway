@@ -16,11 +16,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
@@ -28,6 +30,11 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/e2bgateway/e2bgateway/internal/adapter"
+	"github.com/e2bgateway/e2bgateway/internal/config"
+	"github.com/e2bgateway/e2bgateway/internal/metrics"
+	"github.com/e2bgateway/e2bgateway/internal/sessionstore"
 )
 
 func TestExtractSandboxIDFromHost(t *testing.T) {
@@ -224,7 +231,7 @@ func TestNewEnvdReverseProxy_RewriteOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := newEnvdReverseProxy(target, "tok-123")
+	proxy := newEnvdReverseProxy(target, "tok-123", "proxy-test")
 	if proxy.Director != nil {
 		t.Error("Director must be nil when Rewrite is used")
 	}
@@ -248,7 +255,7 @@ func TestNewEnvdReverseProxy_ForwardsRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := newEnvdReverseProxy(target, "tok-abc")
+	proxy := newEnvdReverseProxy(target, "tok-abc", "proxy-test")
 
 	req := httptest.NewRequest(http.MethodPost, "/process.Process/Start", strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/connect+proto")
@@ -295,7 +302,7 @@ func TestEnvdReverseProxyPropagatesClientSpan(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/process.Process/Start", nil).WithContext(ctx)
 	req.Header.Set("baggage", "sensitive=test")
 	rr := httptest.NewRecorder()
-	newEnvdReverseProxy(target, "valid-token").ServeHTTP(rr, req)
+	newEnvdReverseProxy(target, "valid-token", "proxy-test").ServeHTTP(rr, req)
 	require.Equal(t, http.StatusOK, rr.Code)
 	forwarded := <-headers
 	upstream := trace.SpanContextFromContext(propagation.TraceContext{}.Extract(t.Context(), propagation.HeaderCarrier(forwarded)))
@@ -306,4 +313,73 @@ func TestEnvdReverseProxyPropagatesClientSpan(t *testing.T) {
 	require.Equal(t, parent.SpanContext().TraceID(), upstream.TraceID())
 	require.Equal(t, spans[0].SpanContext().SpanID(), upstream.SpanID())
 	require.Empty(t, forwarded.Get("baggage"))
+}
+
+type proxyMetricsAdapter struct {
+	adapter.SandboxAdapter
+	endpoint    string
+	endpointErr error
+	tokenErr    error
+}
+
+func (*proxyMetricsAdapter) Name() string { return "proxy-test" }
+
+func (a *proxyMetricsAdapter) GetEnvdEndpoint(context.Context, string) (string, string, error) {
+	return a.endpoint, "", a.endpointErr
+}
+
+func (a *proxyMetricsAdapter) ValidateAccessToken(context.Context, string, string) (bool, error) {
+	return a.tokenErr == nil, a.tokenErr
+}
+
+func TestEnvdProxyCountsGatewayFailures(t *testing.T) {
+	// Keep a listener bound and close each accepted connection before it
+	// sends any headers so the reverse proxy encounters a transport error.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	provider503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(provider503.Close)
+	internalError := errors.New("private-upstream-detail")
+	for _, tc := range []struct {
+		name, endpoint, reason string
+		endpointErr, tokenErr  error
+		status                 int
+	}{
+		{name: "token store", tokenErr: internalError, status: http.StatusBadGateway, reason: "token_validation"},
+		{name: "lookup", endpointErr: internalError, status: http.StatusBadGateway, reason: "endpoint_lookup"},
+		{name: "parse", endpoint: "%broken", status: http.StatusInternalServerError, reason: "invalid_endpoint"},
+		{name: "transport", endpoint: upstream.URL, status: http.StatusBadGateway, reason: "upstream_proxy"},
+		{name: "upstream status", endpoint: provider503.URL, status: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metrics.Init(config.MetricsConfig{Enabled: true}, metrics.Sources{})
+			t.Cleanup(metrics.Reset)
+			reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
+			require.NoError(t, reg.Register(&proxyMetricsAdapter{endpoint: tc.endpoint, endpointErr: tc.endpointErr, tokenErr: tc.tokenErr}))
+			srv := &Server{cfg: &config.Config{}, registry: reg}
+			req := httptest.NewRequest(http.MethodGet, "/process", nil)
+			req.Header.Set("E2b-Sandbox-Id", "sandbox-private-id")
+			req.Header.Set("X-Access-Token", "private-token")
+			res := httptest.NewRecorder()
+			srv.envdProxyHandler().ServeHTTP(res, req)
+			require.Equal(t, tc.status, res.Code)
+			scrape := httptest.NewRecorder()
+			metrics.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			body := scrape.Body.String()
+			if tc.reason != "" {
+				require.Contains(t, body, `e2bgw_envd_proxy_failures_total{backend="proxy-test",reason="`+tc.reason+`"} 1`)
+			} else {
+				require.NotContains(t, body, "e2bgw_envd_proxy_failures_total")
+				require.Contains(t, body, `e2bgw_envd_proxy_requests_total{backend="proxy-test",status_class="5xx"} 1`)
+			}
+			require.NotContains(t, body, "private-")
+		})
+	}
 }

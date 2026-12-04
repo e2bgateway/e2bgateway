@@ -240,9 +240,10 @@ func AuditLog(next http.Handler) http.Handler {
 // statusWriter wraps ResponseWriter to capture the status code.
 type statusWriter struct {
 	http.ResponseWriter
-	status      int
-	wroteHeader bool
-	aborted     bool
+	status       int
+	bytesWritten int64
+	wroteHeader  bool
+	aborted      bool
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -257,7 +258,9 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)
 	}
-	return w.ResponseWriter.Write(p)
+	n, err := w.ResponseWriter.Write(p)
+	w.bytesWritten += int64(n)
+	return n, err
 }
 
 func (w *statusWriter) MarkAborted() {

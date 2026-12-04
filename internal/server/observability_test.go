@@ -21,8 +21,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -100,4 +102,40 @@ func TestObservabilityRedisSessionStore(t *testing.T) {
 	check("0")
 	require.NoError(t, redis.Restart())
 	check("1")
+}
+
+func TestObservabilityWebSocketConnections(t *testing.T) {
+	t.Cleanup(metrics.Reset)
+	srv, err := server.New(newTestConfig(true))
+	require.NoError(t, err)
+	res := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/sandboxes", strings.NewReader(`{"templateID":"base"}`)))
+	require.Equal(t, http.StatusCreated, res.Code)
+	var sb struct {
+		SandboxID string `json:"sandboxID"`
+	}
+	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &sb))
+	require.NotEmpty(t, sb.SandboxID)
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+	path := "/sandboxes/" + sb.SandboxID + "/ws"
+	scrape := func() string {
+		res := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		return res.Body.String()
+	}
+	failed := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(failed, httptest.NewRequest(http.MethodGet, path, nil))
+	require.Equal(t, http.StatusBadRequest, failed.Code)
+	const series = `e2bgw_websocket_active_connections{backend="mock"} `
+	require.Contains(t, scrape(), series+"0\n")
+
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpSrv.URL, "http")+path, nil)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	t.Cleanup(func() { _ = conn.Close() })
+	require.Eventually(t, func() bool { return strings.Contains(scrape(), series+"1\n") }, time.Second, 5*time.Millisecond)
+	require.NoError(t, conn.Close())
+	require.Eventually(t, func() bool { return strings.Contains(scrape(), series+"0\n") }, time.Second, 5*time.Millisecond)
 }

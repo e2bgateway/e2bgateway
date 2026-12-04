@@ -26,6 +26,7 @@ import (
 
 	"github.com/e2bgateway/e2bgateway/internal/adapter"
 	"github.com/e2bgateway/e2bgateway/internal/api/dto"
+	"github.com/e2bgateway/e2bgateway/internal/metrics"
 	"github.com/e2bgateway/e2bgateway/internal/routing"
 	"github.com/e2bgateway/e2bgateway/internal/streaming"
 )
@@ -61,6 +62,8 @@ func ExecuteCodeStreamHandler(registry *adapter.Registry, router *routing.Router
 		if err != nil {
 			return
 		}
+		disconnect := metrics.TrackWebSocketConnection(a.Name())
+		defer disconnect()
 		defer func() { _ = conn.Close() }()
 
 		executionID := fmt.Sprintf("exec-%s-%d", sandboxID, time.Now().UnixNano())
