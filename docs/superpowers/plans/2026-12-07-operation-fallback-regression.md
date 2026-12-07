@@ -55,3 +55,27 @@ counts, not just HTTP status, and verify attribution for both success and failur
 Review the shared error classifier and every caller when changing error semantics.
 Complete local verification and inspect the final diff before pushing a batch of
 fixes for external review; external review is supplementary verification.
+
+## Follow-up: SDK error compatibility and test context
+
+Review of `6c5557e` exposed two additional gaps. Tightening text classification
+without tracing the real OpenSandbox SDK error chain caused endpoint-discovery
+404s to become 500s. The SDK APIError exposes StatusCode but does not implement
+the gateway HTTPStatusCode interface. Separately, the cancellation fixture derived
+its context from the test instead of the request, losing chi route parameters;
+adapters ignored the sandbox ID, so those tests passed with an empty ID.
+
+The adapter now normalizes only SDK 404s from pre-operation endpoint discovery
+into a wrapped sandbox-miss error with HTTPStatusCode, preserving the original
+error chain. SDK 403/502 failures are unchanged; execution errors are not globally
+reclassified. Tests cover signed/unsigned endpoint errors and verify an empty
+client cache. HTTP-handler tests use the real SDK against a local HTTP server,
+covering all four entry points and both endpoint modes, and verify 404 with no
+backend attribution. Cancellation contexts now derive from the routed request;
+the fake records IDs and asserts that each attempted operation receives `id`.
+
+Both defects were reproduced with failing tests before the fixes. Full repository
+race tests (one package at a time after a parallel run was interrupted), vet,
+lint, Linux build, and audit smoke passed. Future classifier changes must include
+real SDK error values or the SDK HTTP path, not only hand-written plain errors.
+Request fixtures must verify forwarded identifiers as well as response status.

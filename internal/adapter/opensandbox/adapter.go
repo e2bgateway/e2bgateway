@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -284,6 +285,12 @@ func (a *Adapter) getOrCreateExecdClient(ctx context.Context, sandboxID string) 
 		ep, err = a.lifecycle.GetEndpoint(ctx, sandboxID, opensandbox.DefaultExecdPort, &useProxy)
 	}
 	if err != nil {
+		var apiErr *opensandbox.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			// Endpoint discovery precedes any execd operation, so this 404
+			// confirms a miss without risking replay of a completed operation.
+			return nil, endpointSandboxNotFoundError{sandboxID: sandboxID, cause: err}
+		}
 		return nil, fmt.Errorf("getting execd endpoint for sandbox %q: %w", sandboxID, err)
 	}
 
@@ -326,6 +333,17 @@ func (a *Adapter) getOrCreateExecdClient(ctx context.Context, sandboxID string) 
 	a.execdClients[sandboxID] = ec
 	return ec, nil
 }
+
+type endpointSandboxNotFoundError struct {
+	sandboxID string
+	cause     error
+}
+
+func (e endpointSandboxNotFoundError) Error() string {
+	return fmt.Sprintf("sandbox %q not found", e.sandboxID)
+}
+func (e endpointSandboxNotFoundError) Unwrap() error     { return e.cause }
+func (endpointSandboxNotFoundError) HTTPStatusCode() int { return http.StatusNotFound }
 
 // Name returns the adapter name.
 func (a *Adapter) Name() string { return a.name }

@@ -17,8 +17,10 @@ package v1_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +28,7 @@ import (
 
 	"github.com/e2bgateway/e2bgateway/internal/adapter"
 	mockadapter "github.com/e2bgateway/e2bgateway/internal/adapter/mock"
+	opensandboxadapter "github.com/e2bgateway/e2bgateway/internal/adapter/opensandbox"
 	v1 "github.com/e2bgateway/e2bgateway/internal/api/v1"
 	"github.com/e2bgateway/e2bgateway/internal/audit"
 	"github.com/e2bgateway/e2bgateway/internal/metrics"
@@ -39,6 +42,7 @@ type operationOnlyAdapter struct {
 	calls        int
 	result       adapter.CodeExecutionResult
 	operation    func() error
+	sandboxIDs   []string
 }
 
 func (a *operationOnlyAdapter) perform() error {
@@ -77,6 +81,37 @@ func TestOperations_StopAfterUncertainFailure(t *testing.T) {
 	}
 }
 
+func TestOperations_OpenSandboxEndpointMissing(t *testing.T) {
+	for _, signed := range []bool{false, true} {
+		for _, route := range []string{"code", "code/executions", "commands", "files"} {
+			t.Run(fmt.Sprintf("signed=%v/%s", signed, route), func(t *testing.T) {
+				endpointCalls := 0
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.Contains(r.URL.Path, "endpoints") {
+						endpointCalls++
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"code":"SANDBOX_NOT_FOUND","message":"Sandbox not found"}`))
+				}))
+				defer server.Close()
+				reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
+				a, err := opensandboxadapter.New(opensandboxadapter.AdapterConfig{Name: "opensandbox", BaseURL: server.URL, UseSignedEndpoint: signed})
+				require.NoError(t, err)
+				require.NoError(t, reg.Register(a))
+				req := testWithChiParam("POST", "/sandboxes/id/"+route, `{"code":"pass","command":"true","path":"/tmp/test","content":"ok"}`, map[string]string{"sandboxID": "id"})
+				ctx, record := audit.WithRecord(req.Context())
+				req = req.WithContext(ctx)
+				w := httptest.NewRecorder()
+				operationHandler(route, reg)(w, req)
+				require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+				require.Equal(t, 1, endpointCalls)
+				require.Empty(t, record.Snapshot().Backend)
+			})
+		}
+	}
+}
+
 func operationHandler(route string, reg *adapter.Registry) http.HandlerFunc {
 	switch route {
 	case "code":
@@ -94,13 +129,16 @@ func (a *operationOnlyAdapter) Name() string { return a.name }
 func (*operationOnlyAdapter) GetSandbox(context.Context, string) (*adapter.Sandbox, error) {
 	return nil, errors.New("metadata unavailable")
 }
-func (a *operationOnlyAdapter) ExecuteCode(context.Context, string, *adapter.CodeExecutionRequest) (*adapter.CodeExecutionResult, error) {
+func (a *operationOnlyAdapter) ExecuteCode(_ context.Context, id string, _ *adapter.CodeExecutionRequest) (*adapter.CodeExecutionResult, error) {
+	a.sandboxIDs = append(a.sandboxIDs, id)
 	return &a.result, a.perform()
 }
-func (a *operationOnlyAdapter) RunCommand(context.Context, string, *adapter.CommandRequest) (*adapter.CommandResult, error) {
+func (a *operationOnlyAdapter) RunCommand(_ context.Context, id string, _ *adapter.CommandRequest) (*adapter.CommandResult, error) {
+	a.sandboxIDs = append(a.sandboxIDs, id)
 	return &adapter.CommandResult{}, a.perform()
 }
-func (a *operationOnlyAdapter) WriteFile(context.Context, string, *adapter.FileWriteRequest) error {
+func (a *operationOnlyAdapter) WriteFile(_ context.Context, id string, _ *adapter.FileWriteRequest) error {
+	a.sandboxIDs = append(a.sandboxIDs, id)
 	return a.perform()
 }
 
@@ -109,10 +147,12 @@ func TestOperations_ExplicitMissAndCancellation(t *testing.T) {
 		for _, mode := range []string{"miss-then-success", "all-missing", "cancel-before-operation", "cancel-after-miss"} {
 			t.Run(route+"/"+mode, func(t *testing.T) {
 				reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
-				ctx, cancel := context.WithCancel(t.Context())
+				req := testWithChiParam("POST", "/sandboxes/id/"+route, `{"code":"pass","command":"true","path":"/tmp/test","content":"ok"}`, map[string]string{"sandboxID": "id"})
+				ctx, cancel := context.WithCancel(req.Context())
 				defer cancel()
 				calls := 0
 				var successful string
+				candidates := make([]*operationOnlyAdapter, 0, 2)
 				for _, name := range []string{"first", "second"} {
 					a := &operationOnlyAdapter{SandboxAdapter: mockadapter.New(nil), name: name}
 					a.operation = func() error {
@@ -127,15 +167,21 @@ func TestOperations_ExplicitMissAndCancellation(t *testing.T) {
 						return errors.New(`sandbox "id" not found`)
 					}
 					require.NoError(t, reg.Register(a))
+					candidates = append(candidates, a)
 				}
 				if mode == "cancel-before-operation" {
 					cancel()
 				}
 				ctx, record := audit.WithRecord(ctx)
-				req := testWithChiParam("POST", "/sandboxes/id/"+route, `{"code":"pass","command":"true","path":"/tmp/test","content":"ok"}`, map[string]string{"sandboxID": "id"}).WithContext(ctx)
+				req = req.WithContext(ctx)
 				req, backend := metrics.TrackBackend(req)
 				w := httptest.NewRecorder()
 				operationHandler(route, reg)(w, req)
+				for _, a := range candidates {
+					for _, id := range a.sandboxIDs {
+						require.Equal(t, "id", id)
+					}
+				}
 				switch mode {
 				case "miss-then-success":
 					require.Less(t, w.Code, 300)
