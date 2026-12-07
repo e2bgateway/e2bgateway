@@ -72,7 +72,38 @@ type sandboxNotFoundError struct {
 	sandboxID string
 }
 
-const auditCreate = "create"
+// runSandboxOperation preserves operation-based discovery when metadata is
+// unavailable. A resolved owner is authoritative: its errors never fall through.
+func runSandboxOperation(ctx context.Context, registry *adapter.Registry, id string, operation func(adapter.SandboxAdapter) error) error {
+	a, err := resolveAdapterForSandbox(ctx, registry, id)
+	if err == nil {
+		return operation(a)
+	}
+	var operationErr error
+	for _, candidate := range registry.List() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := operation(candidate)
+		if err == nil {
+			audit.Annotate(ctx, func(e *publicaudit.Event) { e.Backend = candidate.Name() })
+			metrics.SetBackend(ctx, candidate.Name())
+			return nil
+		}
+		if !isSandboxNotFound(err) {
+			operationErr = errors.Join(operationErr, err)
+		}
+	}
+	if operationErr != nil {
+		return operationErr
+	}
+	return sandboxNotFoundError{sandboxID: id}
+}
+
+const (
+	auditCreate  = "create"
+	auditFailure = "failure"
+)
 
 func auditBackend(r *http.Request, name string) {
 	audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Backend = name })

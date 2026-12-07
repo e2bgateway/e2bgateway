@@ -394,18 +394,19 @@ func ExecuteCodeHandler(registry *adapter.Registry, router *routing.Router) http
 			EnvVars:  dtoReq.EnvVars,
 		}
 
-		a, err := resolveAdapterForSandbox(r.Context(), registry, sandboxID)
+		var result *adapter.CodeExecutionResult
+		err := runSandboxOperation(r.Context(), registry, sandboxID, func(a adapter.SandboxAdapter) (err error) {
+			result, err = a.ExecuteCode(r.Context(), sandboxID, req)
+			return err
+		})
 		if err != nil {
 			writeAdapterError(w, err, http.StatusInternalServerError)
 			return
 		}
 
-		result, err := a.ExecuteCode(r.Context(), sandboxID, req)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
+		if result.ExitCode != 0 || result.Error != "" {
+			audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Outcome = auditFailure })
 		}
-
 		writeJSON(w, http.StatusOK, &dto.CodeExecResult{
 			Stdout:   result.Stdout,
 			Stderr:   result.Stderr,
@@ -432,19 +433,18 @@ func StartExecutionHandler(registry *adapter.Registry, router *routing.Router) h
 			EnvVars:  dtoReq.EnvVars,
 		}
 
-		a, err := resolveAdapterForSandbox(r.Context(), registry, sandboxID)
+		var result *adapter.CodeExecutionResult
+		err := runSandboxOperation(r.Context(), registry, sandboxID, func(a adapter.SandboxAdapter) (err error) {
+			result, err = a.ExecuteCode(r.Context(), sandboxID, req)
+			return err
+		})
 		if err != nil {
-			writeAdapterError(w, err, http.StatusInternalServerError)
-			return
-		}
-		result, err := a.ExecuteCode(r.Context(), sandboxID, req)
-		if err != nil {
-			slog.Error("sandbox execution failed", "sandboxID", sandboxID, "backend", a.Name(), "error", err)
+			slog.Error("sandbox execution failed", "sandboxID", sandboxID, "error", err)
 			writeAdapterError(w, err, http.StatusInternalServerError)
 			return
 		}
 		if result.ExitCode != 0 || result.Error != "" {
-			audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Outcome = "failure" })
+			audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Outcome = auditFailure })
 		}
 		executionID := "exec-" + sandboxID + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 		writeJSON(w, http.StatusAccepted, map[string]any{
@@ -489,20 +489,18 @@ func RunCommandHandler(registry *adapter.Registry, router *routing.Router) http.
 			EnvVars: dtoReq.EnvVars,
 		}
 
-		a, err := resolveAdapterForSandbox(r.Context(), registry, sandboxID)
+		var result *adapter.CommandResult
+		err := runSandboxOperation(r.Context(), registry, sandboxID, func(a adapter.SandboxAdapter) (err error) {
+			result, err = a.RunCommand(r.Context(), sandboxID, req)
+			return err
+		})
 		if err != nil {
-			writeAdapterError(w, err, http.StatusInternalServerError)
-			return
-		}
-
-		result, err := a.RunCommand(r.Context(), sandboxID, req)
-		if err != nil {
-			slog.Error("sandbox command failed", "sandboxID", sandboxID, "backend", a.Name(), "error", err)
+			slog.Error("sandbox command failed", "sandboxID", sandboxID, "error", err)
 			writeAdapterError(w, err, http.StatusInternalServerError)
 			return
 		}
 		if result.ExitCode != 0 {
-			audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Outcome = "failure" })
+			audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Outcome = auditFailure })
 		}
 
 		writeJSON(w, http.StatusOK, &dto.CommandResult{
@@ -531,13 +529,10 @@ func WriteFileHandler(registry *adapter.Registry, router *routing.Router) http.H
 			Content: []byte(dtoReq.Content),
 		}
 
-		a, err := resolveAdapterForSandbox(r.Context(), registry, sandboxID)
-		if err != nil {
-			writeAdapterError(w, err, http.StatusInternalServerError)
-			return
-		}
-		if err := a.WriteFile(r.Context(), sandboxID, req); err != nil {
-			slog.Error("sandbox file write failed", "sandboxID", sandboxID, "backend", a.Name(), "error", err)
+		if err := runSandboxOperation(r.Context(), registry, sandboxID, func(a adapter.SandboxAdapter) error {
+			return a.WriteFile(r.Context(), sandboxID, req)
+		}); err != nil {
+			slog.Error("sandbox file write failed", "sandboxID", sandboxID, "error", err)
 			writeAdapterError(w, err, http.StatusInternalServerError)
 			return
 		}
