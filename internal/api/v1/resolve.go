@@ -74,28 +74,23 @@ type sandboxNotFoundError struct {
 
 // runSandboxOperation preserves operation-based discovery when metadata is
 // unavailable. A resolved owner is authoritative: its errors never fall through.
+// During discovery only an explicit sandbox miss permits another attempt. Other
+// errors may arrive after a side effect and must never trigger cross-backend retry.
 func runSandboxOperation(ctx context.Context, registry *adapter.Registry, id string, operation func(adapter.SandboxAdapter) error) error {
 	a, err := resolveAdapterForSandbox(ctx, registry, id)
 	if err == nil {
 		return operation(a)
 	}
-	var operationErr error
 	for _, candidate := range registry.List() {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		err := operation(candidate)
-		if err == nil {
+		if err == nil || !isSandboxNotFound(err) {
 			audit.Annotate(ctx, func(e *publicaudit.Event) { e.Backend = candidate.Name() })
 			metrics.SetBackend(ctx, candidate.Name())
-			return nil
+			return err
 		}
-		if !isSandboxNotFound(err) {
-			operationErr = errors.Join(operationErr, err)
-		}
-	}
-	if operationErr != nil {
-		return operationErr
 	}
 	return sandboxNotFoundError{sandboxID: id}
 }
@@ -124,5 +119,6 @@ func isSandboxNotFound(err error) bool {
 		return statusErr.HTTPStatusCode() == http.StatusNotFound
 	}
 	// Older adapters report missing sandboxes as plain text errors.
-	return isNotFoundStatus(err) || strings.Contains(strings.ToLower(err.Error()), "not found")
+	message := strings.ToLower(err.Error())
+	return isNotFoundStatus(err) || (strings.HasPrefix(message, "sandbox ") && strings.HasSuffix(message, "not found"))
 }
