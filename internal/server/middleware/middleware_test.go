@@ -31,6 +31,7 @@ import (
 	"github.com/e2bgateway/e2bgateway/internal/api/dto"
 	"github.com/e2bgateway/e2bgateway/internal/auth"
 	"github.com/e2bgateway/e2bgateway/internal/config"
+	"github.com/e2bgateway/e2bgateway/internal/metrics"
 )
 
 func TestRequestLoggerRecordsAbortedTransfers(t *testing.T) {
@@ -174,6 +175,8 @@ func TestRateLimitMiddleware_Allows(t *testing.T) {
 }
 
 func TestRateLimitMiddleware_Exceeds(t *testing.T) {
+	metrics.Init(config.MetricsConfig{Enabled: true}, metrics.Sources{})
+	t.Cleanup(metrics.Reset)
 	cfg := config.RateLimitConfig{
 		Enabled: true,
 		DefaultLimit: config.RateLimitDefaultConfig{
@@ -207,6 +210,9 @@ func TestRateLimitMiddleware_Exceeds(t *testing.T) {
 	}
 	assert.Equal(t, "60", rr.Header().Get("Retry-After"))
 	assertE2BErrorResponse(t, rr, http.StatusTooManyRequests, "Rate limit exceeded. Please retry after some time.")
+	scrape := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	require.Contains(t, scrape.Body.String(), "e2bgw_rate_limit_rejections_total 1\n")
 }
 
 func TestCORS(t *testing.T) {

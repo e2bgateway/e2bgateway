@@ -51,26 +51,28 @@ const (
 // Sources provides live-read functions for gauge-style collectors evaluated
 // at scrape time.
 type Sources struct {
-	SandboxCounts func() map[string]int  // backend -> active sandbox count
-	BackendHealth func() map[string]bool // backend -> healthy
+	SandboxCounts       func() map[string]int  // backend -> active sandbox count
+	BackendHealth       func() map[string]bool // backend -> healthy
+	SessionStoreRedisUp func() bool            // nil for an in-memory session store
 }
 
 // Metrics holds the gateway's private Prometheus registry and instruments.
 type Metrics struct {
-	reg             *prometheus.Registry
-	httpRequests    *prometheus.CounterVec
-	httpDuration    *prometheus.HistogramVec
-	lifecycle       *prometheus.CounterVec
-	envdRequests    *prometheus.CounterVec
-	envdDuration    *prometheus.HistogramVec
-	tokenFailures   *prometheus.CounterVec
-	warmPoolAcquire *prometheus.CounterVec
-	tlsReloads      *prometheus.CounterVec
-	auditDropped    *prometheus.CounterVec
-	auditSampledOut prometheus.Counter
-	auditWrites     *prometheus.CounterVec
-	auditDepth      *prometheus.GaugeVec
-	auditDuration   *prometheus.HistogramVec
+	reg                 *prometheus.Registry
+	httpRequests        *prometheus.CounterVec
+	httpDuration        *prometheus.HistogramVec
+	lifecycle           *prometheus.CounterVec
+	envdRequests        *prometheus.CounterVec
+	envdDuration        *prometheus.HistogramVec
+	tokenFailures       *prometheus.CounterVec
+	warmPoolAcquire     *prometheus.CounterVec
+	tlsReloads          *prometheus.CounterVec
+	auditDropped        *prometheus.CounterVec
+	auditSampledOut     prometheus.Counter
+	auditWrites         *prometheus.CounterVec
+	auditDepth          *prometheus.GaugeVec
+	auditDuration       *prometheus.HistogramVec
+	rateLimitRejections prometheus.Counter
 
 	cacheL1Hits        *prometheus.CounterVec
 	cacheL2Hits        *prometheus.CounterVec
@@ -78,10 +80,11 @@ type Metrics struct {
 	cacheInvalidations *prometheus.CounterVec
 	cacheL2Errors      *prometheus.CounterVec
 
-	tlsCertExpiry *prometheus.Desc
-	sandboxActive *prometheus.Desc
-	backendHealth *prometheus.Desc
-	src           Sources
+	tlsCertExpiry       *prometheus.Desc
+	sandboxActive       *prometheus.Desc
+	backendHealth       *prometheus.Desc
+	sessionStoreRedisUp *prometheus.Desc
+	src                 Sources
 
 	// tlsNotAfter is the expiry time of the served TLS certificate, or nil
 	// until one is loaded (HTTPS disabled), in which case the gauge is
@@ -101,21 +104,22 @@ func Init(cfg config.MetricsConfig, src Sources) *Metrics {
 	}
 	ns := sanitizeNamespace(cfg.Prefix)
 	m := &Metrics{
-		reg:           prometheus.NewRegistry(),
-		src:           src,
-		sandboxActive: prometheus.NewDesc(ns+"_sandbox_active", "Active sandboxes tracked by the gateway, per backend.", []string{backendLabel}, nil),
-		backendHealth: prometheus.NewDesc(ns+"_backend_health", "Backend health as observed by the routing health checker (1 healthy, 0 unhealthy).", []string{backendLabel}, nil),
-		tlsCertExpiry: prometheus.NewDesc(ns+"_tls_certificate_expiry_timestamp_seconds", "Expiry time (NotAfter) of the served TLS certificate as a Unix timestamp. Absent when HTTPS is not configured.", nil, nil),
+		reg:                 prometheus.NewRegistry(),
+		src:                 src,
+		sessionStoreRedisUp: prometheus.NewDesc(ns+"_session_store_redis_up", "Redis session store connectivity (1 reachable, 0 unreachable). Absent for the memory store.", nil, nil),
+		sandboxActive:       prometheus.NewDesc(ns+"_sandbox_active", "Active sandboxes tracked by the gateway, per backend.", []string{backendLabel}, nil),
+		backendHealth:       prometheus.NewDesc(ns+"_backend_health", "Backend health as observed by the routing health checker (1 healthy, 0 unhealthy).", []string{backendLabel}, nil),
+		tlsCertExpiry:       prometheus.NewDesc(ns+"_tls_certificate_expiry_timestamp_seconds", "Expiry time (NotAfter) of the served TLS certificate as a Unix timestamp. Absent when HTTPS is not configured.", nil, nil),
 	}
 	m.httpRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: ns, Name: "http_requests_total",
 		Help: "Total HTTP requests served by the gateway.",
-	}, []string{"route", "method", "status"})
+	}, []string{backendLabel, "route", "method", "status"})
 	m.httpDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: ns, Name: "http_request_duration_seconds",
 		Help:    "HTTP request latency in seconds.",
 		Buckets: latencyBuckets,
-	}, []string{"route", "method"})
+	}, []string{backendLabel, "route", "method"})
 	m.lifecycle = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: ns, Name: "sandbox_lifecycle_total",
 		Help: "Sandbox lifecycle operations by backend, operation and result.",
@@ -137,6 +141,10 @@ func Init(cfg config.MetricsConfig, src Sources) *Metrics {
 		Namespace: ns, Name: "warm_pool_acquire_total",
 		Help: "Warm pool acquire attempts by backend and result (hit, miss, fallback, bypass).",
 	}, []string{backendLabel, resultLabel})
+	m.rateLimitRejections = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: ns, Name: "rate_limit_rejections_total",
+		Help: "Requests rejected by the gateway rate limiter.",
+	})
 	m.tlsReloads = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: ns, Name: "tls_certificate_reloads_total",
 		Help: "TLS certificate hot reload attempts by result (success, failure). The initial startup load is not counted.",
@@ -169,7 +177,7 @@ func Init(cfg config.MetricsConfig, src Sources) *Metrics {
 
 	m.reg.MustRegister(m.httpRequests, m.httpDuration, m.lifecycle,
 		m.envdRequests, m.envdDuration, m.tokenFailures, m.warmPoolAcquire,
-		m.tlsReloads, m.cacheL1Hits, m.cacheL2Hits, m.cacheMisses,
+		m.tlsReloads, m.rateLimitRejections, m.cacheL1Hits, m.cacheL2Hits, m.cacheMisses,
 		m.cacheInvalidations, m.cacheL2Errors, m.auditDropped, m.auditSampledOut, m.auditWrites, m.auditDepth, m.auditDuration, m)
 	global.Store(m)
 	return m
@@ -213,6 +221,7 @@ func (m *Metrics) Describe(ch chan<- *prometheus.Desc) {
 	ch <- m.sandboxActive
 	ch <- m.backendHealth
 	ch <- m.tlsCertExpiry
+	ch <- m.sessionStoreRedisUp
 }
 
 // Collect implements prometheus.Collector.
@@ -230,6 +239,13 @@ func (m *Metrics) Collect(ch chan<- prometheus.Metric) {
 			}
 			ch <- prometheus.MustNewConstMetric(m.backendHealth, prometheus.GaugeValue, v, backend)
 		}
+	}
+	if m.src.SessionStoreRedisUp != nil {
+		v := 0.0
+		if m.src.SessionStoreRedisUp() {
+			v = 1
+		}
+		ch <- prometheus.MustNewConstMetric(m.sessionStoreRedisUp, prometheus.GaugeValue, v)
 	}
 	if notAfter := m.tlsNotAfter.Load(); notAfter != nil {
 		ch <- prometheus.MustNewConstMetric(m.tlsCertExpiry, prometheus.GaugeValue, float64(notAfter.Unix()))
@@ -254,14 +270,14 @@ func Handler() http.Handler {
 }
 
 // ObserveHTTP records one served HTTP request (used by the metrics middleware).
-func ObserveHTTP(route, method string, status int, dur time.Duration) {
+func ObserveHTTP(backend, route, method string, status int, dur time.Duration) {
 	m := Current()
 	if m == nil {
 		return
 	}
 	method = normalizeMethod(method)
-	m.httpRequests.WithLabelValues(route, method, strconv.Itoa(status)).Inc()
-	m.httpDuration.WithLabelValues(route, method).Observe(dur.Seconds())
+	m.httpRequests.WithLabelValues(backend, route, method, strconv.Itoa(status)).Inc()
+	m.httpDuration.WithLabelValues(backend, route, method).Observe(dur.Seconds())
 }
 
 // normalizeMethod bounds the cardinality of the method label. The metrics
@@ -386,4 +402,11 @@ func sanitizeNamespace(p string) string {
 		}
 	}
 	return b.String()
+}
+
+// RecordRateLimitRejection counts a request denied by the gateway rate limiter.
+func RecordRateLimitRejection() {
+	if m := Current(); m != nil {
+		m.rateLimitRejections.Inc()
+	}
 }

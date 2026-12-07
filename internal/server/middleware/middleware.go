@@ -30,6 +30,7 @@ import (
 	"github.com/e2bgateway/e2bgateway/internal/auth"
 	"github.com/e2bgateway/e2bgateway/internal/config"
 	"github.com/e2bgateway/e2bgateway/internal/httpresponse"
+	"github.com/e2bgateway/e2bgateway/internal/metrics"
 	publicaudit "github.com/e2bgateway/e2bgateway/pkg/audit"
 )
 
@@ -198,6 +199,7 @@ func RateLimit(cfg config.RateLimitConfig) func(http.Handler) http.Handler {
 			}
 
 			if !limiter.Allow(key) {
+				metrics.RecordRateLimitRejection()
 				w.Header().Set("Retry-After", "60")
 				WriteError(w, http.StatusTooManyRequests, "Rate limit exceeded. Please retry after some time.")
 				return

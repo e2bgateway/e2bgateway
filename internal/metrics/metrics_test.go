@@ -35,7 +35,7 @@ func TestInitRegistersAndExposes(t *testing.T) {
 	if m == nil || metrics.Current() == nil {
 		t.Fatal("expected metrics to be initialized")
 	}
-	metrics.ObserveHTTP("/sandboxes", "POST", 201, 50*time.Millisecond)
+	metrics.ObserveHTTP("", "/sandboxes", "POST", 201, 50*time.Millisecond)
 	metrics.RecordLifecycle("mock", "create", "success")
 	metrics.RecordEnvdProxy("mock", 401, time.Millisecond)
 	metrics.RecordTokenFailure("mock", "invalid")
@@ -77,7 +77,7 @@ func TestDisabledIsNoop(t *testing.T) {
 	}
 	// Record functions must not panic when disabled.
 	metrics.RecordLifecycle("mock", "create", "success")
-	metrics.ObserveHTTP("/x", "GET", 200, time.Millisecond)
+	metrics.ObserveHTTP("", "/x", "GET", 200, time.Millisecond)
 	metrics.RecordTLSReload("success")
 	metrics.SetTLSCertificateExpiry(time.Now())
 
@@ -143,13 +143,13 @@ func TestObserveHTTPNormalizesMethod(t *testing.T) {
 
 	// Non-standard methods must collapse to OTHER so unauthenticated clients
 	// cannot inflate label cardinality (CWE-400).
-	metrics.ObserveHTTP("/x", "FROBNICATE", 405, time.Millisecond)
-	metrics.ObserveHTTP("/x", "GET", 200, time.Millisecond)
+	metrics.ObserveHTTP("", "/x", "FROBNICATE", 405, time.Millisecond)
+	metrics.ObserveHTTP("", "/x", "GET", 200, time.Millisecond)
 
 	rec := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := rec.Body.String()
-	if !strings.Contains(body, `e2bgw_http_requests_total{method="OTHER",route="/x",status="405"}`) {
+	if !strings.Contains(body, `e2bgw_http_requests_total{backend="",method="OTHER",route="/x",status="405"}`) {
 		t.Errorf("expected non-standard method to normalize to OTHER, got:\n%s", body)
 	}
 	if !strings.Contains(body, `method="GET"`) {

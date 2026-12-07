@@ -23,6 +23,11 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/e2bgateway/e2bgateway/internal/adapter"
 	"github.com/e2bgateway/e2bgateway/internal/audit"
 	"github.com/e2bgateway/e2bgateway/internal/metrics"
@@ -105,6 +110,8 @@ func (s *Server) envdProxyHandler() http.Handler {
 			backendName = a.Name()
 		}
 
+		metrics.SetBackend(r.Context(), backendName)
+
 		// Validate access token before proxying.
 		audit.Annotate(r.Context(), func(e *publicaudit.Event) { e.Backend = backendName })
 		token := r.Header.Get("X-Access-Token")
@@ -158,7 +165,7 @@ func (s *Server) envdProxyHandler() http.Handler {
 // Rewrite set ("must have exactly one of Director or Rewrite"). The
 // Rewrite-only form is the modern replacement for the Director logic.
 func newEnvdReverseProxy(target *url.URL, token string) *httputil.ReverseProxy {
-	proxy := &httputil.ReverseProxy{Transport: envdProxyTransport}
+	proxy := &httputil.ReverseProxy{Transport: traceEnvdTransport{base: envdProxyTransport}}
 
 	// Rewrite adapts the incoming request for the upstream envd service.
 	proxy.Rewrite = func(pr *httputil.ProxyRequest) {
@@ -180,6 +187,32 @@ func newEnvdReverseProxy(target *url.URL, token string) *httputil.ReverseProxy {
 		http.Error(w, fmt.Sprintf(`{"code":502,"message":"envd proxy error: %s"}`, err.Error()), http.StatusBadGateway)
 	}
 	return proxy
+}
+
+// traceEnvdTransport records an upstream span through receipt of headers and
+// forwards its W3C trace context. The HTTP server span covers the full stream.
+type traceEnvdTransport struct{ base http.RoundTripper }
+
+func (t traceEnvdTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	parent := trace.SpanFromContext(r.Context())
+	if !parent.SpanContext().IsValid() {
+		return t.base.RoundTrip(r)
+	}
+	ctx, span := parent.TracerProvider().Tracer("e2bgateway/envd").Start(r.Context(), "envd.proxy", trace.WithSpanKind(trace.SpanKindClient))
+	defer span.End()
+	out := r.Clone(ctx)
+	out.Header.Del("baggage")
+	out.Header.Del("traceparent")
+	out.Header.Del("tracestate")
+	propagation.TraceContext{}.Inject(ctx, propagation.HeaderCarrier(out.Header))
+	resp, err := t.base.RoundTrip(out)
+	if resp != nil {
+		span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
+	}
+	if err != nil || (resp != nil && resp.StatusCode >= 400) {
+		span.SetStatus(codes.Error, "envd request failed")
+	}
+	return resp, err
 }
 
 // extractSandboxIDFromHost parses the sandbox ID from a Host header.

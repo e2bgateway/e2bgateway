@@ -20,7 +20,7 @@
   <a href="https://github.com/e2bgateway/e2bgateway/blob/main/go.mod">
     <img src="https://img.shields.io/github/go-mod/go-version/e2bgateway/e2bgateway?style=flat&logo=go&label=Go&color=00ADD8" alt="Go Version">
   </a>
-  <a href="https://deepwiki.com/e2bgateway/e2bgateway"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
+  <a href="https://deepwiki.com/e2bgateway/e2bgateway"><img src="https://img.shields.io/badge/Ask-DeepWiki-76B900" alt="Ask DeepWiki"></a>
   <a href="https://codespaces.new/e2bgateway/e2bgateway">
     <img src="https://github.com/codespaces/badge.svg" alt="Open in Github Codespaces" style="max-width: 100%;" height="20">
   </a>
@@ -152,6 +152,8 @@ export NODE_EXTRA_CA_CERTS=/absolute/path/to/bin/certs/tls.crt
 The JavaScript SDK (Node.js) ignores the OS trust store by default — set `NODE_EXTRA_CA_CERTS` as shown above.
 
 ## Documentation
+
+For monitoring setup, alerts, and tracing, see the [observability guide](docs/guides/observability.md).
 
 - [Architecture Design](docs/design/README.md)
 - [Getting Started Guide](docs/guides/getting-started.md)

@@ -41,18 +41,23 @@ func Metrics(scrapePath string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
+			r, backend := metrics.TrackBackend(r)
 			start := time.Now()
 			ww := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 			defer func() {
-				route := "unmatched"
-				if rc := chi.RouteContext(r.Context()); rc != nil {
-					if p := rc.RoutePattern(); p != "" {
-						route = p
-					}
-				}
-				metrics.ObserveHTTP(route, r.Method, ww.status, time.Since(start))
+				metrics.ObserveHTTP(backend(), requestRoute(r), r.Method, ww.status, time.Since(start))
 			}()
 			next.ServeHTTP(ww, r)
 		})
 	}
+}
+
+// requestRoute uses the router's bounded template instead of the raw URL.
+func requestRoute(r *http.Request) string {
+	if rc := chi.RouteContext(r.Context()); rc != nil {
+		if pattern := rc.RoutePattern(); pattern != "" {
+			return pattern
+		}
+	}
+	return "unmatched"
 }

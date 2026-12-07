@@ -15,11 +15,19 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestExtractSandboxIDFromHost(t *testing.T) {
@@ -262,4 +270,40 @@ func TestNewEnvdReverseProxy_ForwardsRequest(t *testing.T) {
 	if gotCT != "application/connect+proto" {
 		t.Errorf("Content-Type: got %q", gotCT)
 	}
+}
+
+func TestEnvdReverseProxyPropagatesClientSpan(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	old := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(old)
+		require.NoError(t, provider.Shutdown(context.Background()))
+	})
+	ctx, parent := provider.Tracer("test").Start(t.Context(), "gateway request")
+	defer parent.End()
+
+	headers := make(chan http.Header, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers <- r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+	target, err := url.Parse(backend.URL)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/process.Process/Start", nil).WithContext(ctx)
+	req.Header.Set("baggage", "sensitive=test")
+	rr := httptest.NewRecorder()
+	newEnvdReverseProxy(target, "valid-token").ServeHTTP(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code)
+	forwarded := <-headers
+	upstream := trace.SpanContextFromContext(propagation.TraceContext{}.Extract(t.Context(), propagation.HeaderCarrier(forwarded)))
+	spans := recorder.Ended()
+	require.Len(t, spans, 1)
+	require.Equal(t, "envd.proxy", spans[0].Name())
+	require.Equal(t, parent.SpanContext().SpanID(), spans[0].Parent().SpanID())
+	require.Equal(t, parent.SpanContext().TraceID(), upstream.TraceID())
+	require.Equal(t, spans[0].SpanContext().SpanID(), upstream.SpanID())
+	require.Empty(t, forwarded.Get("baggage"))
 }

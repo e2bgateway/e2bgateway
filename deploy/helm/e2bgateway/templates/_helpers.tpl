@@ -35,3 +35,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{- define "e2bgateway.metricsPrefix" -}}
+{{- $prefix := regexReplaceAll "[^a-zA-Z0-9_]" (.Values.config.observability.metrics.prefix | default "e2bgw") "_" -}}
+{{- if regexMatch "^[0-9]" $prefix -}}_{{- end -}}
+{{- $prefix -}}
+{{- end -}}

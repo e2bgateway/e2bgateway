@@ -26,6 +26,7 @@ import (
 
 	"github.com/e2bgateway/e2bgateway/internal/adapter"
 	"github.com/e2bgateway/e2bgateway/internal/audit"
+	"github.com/e2bgateway/e2bgateway/internal/metrics"
 	publicaudit "github.com/e2bgateway/e2bgateway/pkg/audit"
 )
 
@@ -42,6 +43,7 @@ func resolveAdapterForSandbox(ctx context.Context, registry *adapter.Registry, s
 		} else if ok {
 			if a, ok := registry.Get(backendName); ok {
 				audit.Annotate(ctx, func(e *publicaudit.Event) { e.Backend = a.Name() })
+				metrics.SetBackend(ctx, a.Name())
 				return a, nil
 			}
 		}
@@ -52,6 +54,7 @@ func resolveAdapterForSandbox(ctx context.Context, registry *adapter.Registry, s
 		_, err := a.GetSandbox(ctx, sandboxID)
 		if err == nil {
 			audit.Annotate(ctx, func(e *publicaudit.Event) { e.Backend = a.Name() })
+			metrics.SetBackend(ctx, a.Name())
 			return a, nil
 		}
 		if !isSandboxNotFound(err) {
