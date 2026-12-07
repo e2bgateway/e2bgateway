@@ -917,10 +917,16 @@ func (a *Adapter) getHandle(ctx context.Context, sandboxID string) (sandbox.Hand
 	}
 	sb, err := a.client.GetSandbox(ctx, claimName, a.namespace)
 	if err != nil {
+		if errors.Is(err, sandbox.ErrSandboxDeleted) {
+			return nil, adapter.ErrSandboxNotFound
+		}
 		return nil, fmt.Errorf("getting sandbox handle: %w", err)
 	}
 	if !sb.IsReady() {
 		if err := sb.Open(ctx); err != nil {
+			if errors.Is(err, sandbox.ErrSandboxDeleted) {
+				return nil, adapter.ErrSandboxNotFound
+			}
 			return nil, fmt.Errorf("opening sandbox connection: %w", err)
 		}
 	}

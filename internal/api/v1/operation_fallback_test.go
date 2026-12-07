@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,7 +55,7 @@ func (a *operationOnlyAdapter) perform() error {
 }
 
 func TestOperations_StopAfterUncertainFailure(t *testing.T) {
-	for _, route := range []string{"code", "code/executions", "commands", "files"} {
+	for _, route := range []string{"code", "code/executions", "commands", "files", "processes", "processes/123/kill"} {
 		for _, opErr := range []error{context.DeadlineExceeded, errors.New("response lost after operation"), errors.New("dependency not found")} {
 			t.Run(route+"/"+opErr.Error(), func(t *testing.T) {
 				reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
@@ -62,7 +63,7 @@ func TestOperations_StopAfterUncertainFailure(t *testing.T) {
 				second := &operationOnlyAdapter{SandboxAdapter: mockadapter.New(nil), name: "second", operationErr: opErr}
 				require.NoError(t, reg.Register(first))
 				require.NoError(t, reg.Register(second))
-				req := testWithChiParam("POST", "/sandboxes/id/"+route, `{"code":"pass","command":"true","path":"/tmp/test","content":"ok"}`, map[string]string{"sandboxID": "id"})
+				req := testWithChiParam("POST", "/sandboxes/id/"+route, `{"code":"pass","command":"true","path":"/tmp/test","content":"ok"}`, map[string]string{"sandboxID": "id", "processID": "123"})
 				ctx, record := audit.WithRecord(req.Context())
 				req = req.WithContext(ctx)
 				req, attribution := metrics.TrackBackend(req)
@@ -81,33 +82,50 @@ func TestOperations_StopAfterUncertainFailure(t *testing.T) {
 	}
 }
 
-func TestOperations_OpenSandboxEndpointMissing(t *testing.T) {
+func TestOperations_OpenSandboxEndpointErrors(t *testing.T) {
 	for _, signed := range []bool{false, true} {
-		for _, route := range []string{"code", "code/executions", "commands", "files"} {
-			t.Run(fmt.Sprintf("signed=%v/%s", signed, route), func(t *testing.T) {
-				endpointCalls := 0
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if strings.Contains(r.URL.Path, "endpoints") {
-						endpointCalls++
+		for _, route := range []string{"code", "code/executions", "commands", "files", "processes", "processes/123/kill"} {
+			for _, tc := range []struct {
+				code   string
+				status int
+			}{
+				{"DOCKER::SANDBOX_NOT_FOUND", http.StatusNotFound},
+				{"KUBERNETES::SANDBOX_NOT_FOUND", http.StatusNotFound},
+				{"KUBERNETES::POD_IP_NOT_AVAILABLE", http.StatusInternalServerError},
+				{"UNKNOWN::SANDBOX_NOT_FOUND", http.StatusInternalServerError},
+				{"", http.StatusInternalServerError},
+			} {
+				t.Run(fmt.Sprintf("signed=%v/%s/%s", signed, route, tc.code), func(t *testing.T) {
+					var endpointCalls atomic.Int32
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if strings.Contains(r.URL.Path, "endpoints") {
+							endpointCalls.Add(1)
+						}
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = fmt.Fprintf(w, `{"code":%q,"message":"endpoint unavailable"}`, tc.code)
+					}))
+					defer server.Close()
+					reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
+					a, err := opensandboxadapter.New(opensandboxadapter.AdapterConfig{Name: "opensandbox", BaseURL: server.URL, UseSignedEndpoint: signed})
+					require.NoError(t, err)
+					require.NoError(t, reg.Register(a))
+					req := testWithChiParam("POST", "/sandboxes/id/"+route, `{"code":"pass","command":"true","path":"/tmp/test","content":"ok"}`, map[string]string{"sandboxID": "id", "processID": "123"})
+					ctx, record := audit.WithRecord(req.Context())
+					req = req.WithContext(ctx)
+					req, backend := metrics.TrackBackend(req)
+					w := httptest.NewRecorder()
+					operationHandler(route, reg)(w, req)
+					require.Equal(t, tc.status, w.Code, w.Body.String())
+					require.EqualValues(t, 1, endpointCalls.Load())
+					wantBackend := ""
+					if tc.status != http.StatusNotFound {
+						wantBackend = a.Name()
 					}
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusNotFound)
-					_, _ = w.Write([]byte(`{"code":"SANDBOX_NOT_FOUND","message":"Sandbox not found"}`))
-				}))
-				defer server.Close()
-				reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
-				a, err := opensandboxadapter.New(opensandboxadapter.AdapterConfig{Name: "opensandbox", BaseURL: server.URL, UseSignedEndpoint: signed})
-				require.NoError(t, err)
-				require.NoError(t, reg.Register(a))
-				req := testWithChiParam("POST", "/sandboxes/id/"+route, `{"code":"pass","command":"true","path":"/tmp/test","content":"ok"}`, map[string]string{"sandboxID": "id"})
-				ctx, record := audit.WithRecord(req.Context())
-				req = req.WithContext(ctx)
-				w := httptest.NewRecorder()
-				operationHandler(route, reg)(w, req)
-				require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
-				require.Equal(t, 1, endpointCalls)
-				require.Empty(t, record.Snapshot().Backend)
-			})
+					require.Equal(t, wantBackend, record.Snapshot().Backend)
+					require.Equal(t, wantBackend, backend())
+				})
+			}
 		}
 	}
 }
@@ -120,6 +138,10 @@ func operationHandler(route string, reg *adapter.Registry) http.HandlerFunc {
 		return v1.StartExecutionHandler(reg, nil)
 	case "commands":
 		return v1.RunCommandHandler(reg, nil)
+	case "processes":
+		return v1.ListProcessesHandler(reg, nil)
+	case "processes/123/kill":
+		return v1.KillProcessHandler(reg, nil)
 	default:
 		return v1.WriteFileHandler(reg, nil)
 	}
@@ -142,12 +164,96 @@ func (a *operationOnlyAdapter) WriteFile(_ context.Context, id string, _ *adapte
 	return a.perform()
 }
 
+func (a *operationOnlyAdapter) ListProcesses(_ context.Context, id string) ([]*adapter.ProcessInfo, error) {
+	a.sandboxIDs = append(a.sandboxIDs, id)
+	return nil, a.perform()
+}
+
+func (a *operationOnlyAdapter) KillProcess(_ context.Context, id, processID string) error {
+	a.sandboxIDs = append(a.sandboxIDs, id)
+	if processID != "123" {
+		return fmt.Errorf("unexpected process ID %q", processID)
+	}
+	return a.perform()
+}
+
+func TestProcessOperations_PreserveAdapterStatus(t *testing.T) {
+	for _, route := range []string{"processes", "processes/123/kill"} {
+		for _, code := range []int{http.StatusNotFound, http.StatusBadGateway, http.StatusNotImplemented} {
+			t.Run(fmt.Sprintf("%s/%d", route, code), func(t *testing.T) {
+				reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
+				a := &operationOnlyAdapter{name: "first", operationErr: &statusError{status: code, msg: "process API error"}}
+				b := &operationOnlyAdapter{name: "second", operationErr: a.operationErr}
+				require.NoError(t, reg.Register(a))
+				require.NoError(t, reg.Register(b))
+				req := testWithChiParam("POST", "/sandboxes/id/"+route, "", map[string]string{"sandboxID": "id", "processID": "123"})
+				w := httptest.NewRecorder()
+				operationHandler(route, reg)(w, req)
+				require.Equal(t, code, w.Code, w.Body.String())
+				require.Equal(t, 1, a.calls+b.calls, "a process error cannot establish that the sandbox is absent")
+			})
+		}
+	}
+}
+
+func TestProcessOperations_MappedOwner(t *testing.T) {
+	for _, route := range []string{"processes", "processes/123/kill"} {
+		t.Run(route, func(t *testing.T) {
+			reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
+			owner := &operationOnlyAdapter{name: "owner", operationErr: adapter.ErrSandboxNotFound}
+			other := &operationOnlyAdapter{name: "other"}
+			require.NoError(t, reg.Register(owner))
+			require.NoError(t, reg.Register(other))
+			require.NoError(t, reg.SandboxBackend().Set(t.Context(), "id", owner.Name()))
+			req := testWithChiParam(http.MethodPost, "/sandboxes/id/"+route, "", map[string]string{"sandboxID": "id", "processID": "123"})
+			w := httptest.NewRecorder()
+			operationHandler(route, reg)(w, req)
+			require.Equal(t, http.StatusNotFound, w.Code)
+			require.Equal(t, []string{"id"}, owner.sandboxIDs)
+			require.Zero(t, other.calls)
+		})
+	}
+}
+
+func TestProcessOperations_OpenSandboxCommandFailure(t *testing.T) {
+	for _, route := range []string{"processes", "processes/123/kill"} {
+		t.Run(route, func(t *testing.T) {
+			var commands atomic.Int32
+			execd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/command" {
+					commands.Add(1)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(`{"code":"BACKEND_RESPONSE_FAILED","message":"private backend detail"}`))
+			}))
+			defer execd.Close()
+			lifecycle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"endpoint":%q}`, execd.URL)
+			}))
+			defer lifecycle.Close()
+			reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
+			a, err := opensandboxadapter.New(opensandboxadapter.AdapterConfig{Name: "opensandbox", BaseURL: lifecycle.URL})
+			require.NoError(t, err)
+			require.NoError(t, reg.Register(a))
+			require.NoError(t, reg.SandboxBackend().Set(t.Context(), "id", a.Name()))
+			req := testWithChiParam(http.MethodPost, "/sandboxes/id/"+route, "", map[string]string{"sandboxID": "id", "processID": "123"})
+			w := httptest.NewRecorder()
+			operationHandler(route, reg)(w, req)
+			require.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+			require.NotContains(t, w.Body.String(), "private backend detail")
+			require.EqualValues(t, 1, commands.Load())
+		})
+	}
+}
+
 func TestOperations_ExplicitMissAndCancellation(t *testing.T) {
-	for _, route := range []string{"code", "code/executions", "commands", "files"} {
+	for _, route := range []string{"code", "code/executions", "commands", "files", "processes", "processes/123/kill"} {
 		for _, mode := range []string{"miss-then-success", "all-missing", "cancel-before-operation", "cancel-after-miss"} {
 			t.Run(route+"/"+mode, func(t *testing.T) {
 				reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
-				req := testWithChiParam("POST", "/sandboxes/id/"+route, `{"code":"pass","command":"true","path":"/tmp/test","content":"ok"}`, map[string]string{"sandboxID": "id"})
+				req := testWithChiParam("POST", "/sandboxes/id/"+route, `{"code":"pass","command":"true","path":"/tmp/test","content":"ok"}`, map[string]string{"sandboxID": "id", "processID": "123"})
 				ctx, cancel := context.WithCancel(req.Context())
 				defer cancel()
 				calls := 0
@@ -164,7 +270,7 @@ func TestOperations_ExplicitMissAndCancellation(t *testing.T) {
 							successful = name
 							return nil
 						}
-						return errors.New(`sandbox "id" not found`)
+						return adapter.ErrSandboxNotFound
 					}
 					require.NoError(t, reg.Register(a))
 					candidates = append(candidates, a)
@@ -185,6 +291,14 @@ func TestOperations_ExplicitMissAndCancellation(t *testing.T) {
 				switch mode {
 				case "miss-then-success":
 					require.Less(t, w.Code, 300)
+					if route == "processes" {
+						require.Equal(t, http.StatusOK, w.Code)
+						require.JSONEq(t, `[]`, w.Body.String())
+					}
+					if route == "processes/123/kill" {
+						require.Equal(t, http.StatusNoContent, w.Code)
+						require.Empty(t, w.Body.String())
+					}
 					require.Equal(t, 2, calls)
 				case "all-missing":
 					require.Equal(t, http.StatusNotFound, w.Code)

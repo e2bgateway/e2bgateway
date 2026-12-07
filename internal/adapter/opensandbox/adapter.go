@@ -287,9 +287,12 @@ func (a *Adapter) getOrCreateExecdClient(ctx context.Context, sandboxID string) 
 	if err != nil {
 		var apiErr *opensandbox.APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-			// Endpoint discovery precedes any execd operation, so this 404
-			// confirms a miss without risking replay of a completed operation.
-			return nil, endpointSandboxNotFoundError{sandboxID: sandboxID, cause: err}
+			// A live sandbox without a Pod IP also returns 404. Only the
+			// lifecycle service's explicit missing-sandbox codes permit fallback.
+			switch apiErr.Response.Code {
+			case "DOCKER::SANDBOX_NOT_FOUND", "KUBERNETES::SANDBOX_NOT_FOUND":
+				return nil, endpointSandboxNotFoundError{sandboxID: sandboxID, cause: err}
+			}
 		}
 		return nil, fmt.Errorf("getting execd endpoint for sandbox %q: %w", sandboxID, err)
 	}
@@ -344,6 +347,7 @@ func (e endpointSandboxNotFoundError) Error() string {
 }
 func (e endpointSandboxNotFoundError) Unwrap() error     { return e.cause }
 func (endpointSandboxNotFoundError) HTTPStatusCode() int { return http.StatusNotFound }
+func (endpointSandboxNotFoundError) Is(err error) bool   { return err == adapter.ErrSandboxNotFound }
 
 // Name returns the adapter name.
 func (a *Adapter) Name() string { return a.name }

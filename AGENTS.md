@@ -115,6 +115,11 @@ Defined in `internal/adapter/interface.go`. The core abstraction — all sandbox
 
 For template detail lookups, the gateway prefers managed templates across backends. A backend's synthetic compatibility result is returned only when no managed template matches.
 
+Process listing and termination use the resolved sandbox owner when available.
+During discovery, an adapter must return `adapter.ErrSandboxNotFound` (possibly
+wrapped) to indicate that another backend can be tried. Other errors, including
+an ambiguous upstream 404, are returned using the adapter's HTTP status contract.
+
 ### Adapter Implementations
 
 | Adapter | Package | Description |

@@ -633,7 +633,7 @@ func TestGetOrCreateExecdClient_EndpointErrors(t *testing.T) {
 	for _, signed := range []bool{false, true} {
 		for _, code := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusBadGateway} {
 			t.Run(fmt.Sprintf("signed=%v/status=%d", signed, code), func(t *testing.T) {
-				upstream := &opensandbox.APIError{StatusCode: code, RequestID: "request-id"}
+				upstream := &opensandbox.APIError{StatusCode: code, RequestID: "request-id", Response: opensandbox.ErrorResponse{Code: "DOCKER::SANDBOX_NOT_FOUND"}}
 				lifecycle := &mockLifecycleClient{
 					getEndpointFn:       func(context.Context, string, int, *bool) (*opensandbox.Endpoint, error) { return nil, upstream },
 					getSignedEndpointFn: func(context.Context, string, int, int64) (*opensandbox.Endpoint, error) { return nil, upstream },
@@ -646,6 +646,7 @@ func TestGetOrCreateExecdClient_EndpointErrors(t *testing.T) {
 				if code == http.StatusNotFound {
 					require.ErrorAs(t, err, &statusErr)
 					require.Equal(t, http.StatusNotFound, statusErr.HTTPStatusCode())
+					require.ErrorIs(t, err, adapter.ErrSandboxNotFound)
 				} else {
 					require.False(t, errors.As(err, &statusErr))
 				}

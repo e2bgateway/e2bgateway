@@ -77,7 +77,17 @@ type sandboxNotFoundError struct {
 // During discovery only an explicit sandbox miss permits another attempt. Other
 // errors may arrive after a side effect and must never trigger cross-backend retry.
 func runSandboxOperation(ctx context.Context, registry *adapter.Registry, id string, operation func(adapter.SandboxAdapter) error) error {
+	return runSandboxOperationWithMiss(ctx, registry, id, operation, isSandboxNotFound)
+}
+
+func runSandboxOperationWithMiss(ctx context.Context, registry *adapter.Registry, id string, operation func(adapter.SandboxAdapter) error, isMiss func(error) bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a, err := resolveAdapterForSandbox(ctx, registry, id)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if err == nil {
 		return operation(a)
 	}
@@ -86,13 +96,17 @@ func runSandboxOperation(ctx context.Context, registry *adapter.Registry, id str
 			return err
 		}
 		err := operation(candidate)
-		if err == nil || !isSandboxNotFound(err) {
+		if err == nil || !isMiss(err) {
 			audit.Annotate(ctx, func(e *publicaudit.Event) { e.Backend = candidate.Name() })
 			metrics.SetBackend(ctx, candidate.Name())
 			return err
 		}
 	}
 	return sandboxNotFoundError{sandboxID: id}
+}
+
+func isProcessOperationSandboxMiss(err error) bool {
+	return errors.Is(err, adapter.ErrSandboxNotFound)
 }
 
 const (

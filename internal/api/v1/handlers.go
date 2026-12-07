@@ -1117,18 +1117,19 @@ func ListProcessesHandler(registry *adapter.Registry, router *routing.Router) ht
 	return func(w http.ResponseWriter, r *http.Request) {
 		sandboxID := chi.URLParam(r, "sandboxID")
 
-		for _, a := range registry.List() {
-			procs, err := a.ListProcesses(r.Context(), sandboxID)
-			if err == nil {
-				if procs == nil {
-					procs = []*adapter.ProcessInfo{}
-				}
-				writeJSON(w, http.StatusOK, procs)
-				return
-			}
+		var procs []*adapter.ProcessInfo
+		err := runSandboxOperationWithMiss(r.Context(), registry, sandboxID, func(a adapter.SandboxAdapter) (err error) {
+			procs, err = a.ListProcesses(r.Context(), sandboxID)
+			return err
+		}, isProcessOperationSandboxMiss)
+		if err != nil {
+			writeAdapterError(w, err, http.StatusInternalServerError)
+			return
 		}
-
-		writeError(w, http.StatusNotFound, "Sandbox '"+sandboxID+"' not found")
+		if procs == nil {
+			procs = []*adapter.ProcessInfo{}
+		}
+		writeJSON(w, http.StatusOK, procs)
 	}
 }
 
@@ -1138,15 +1139,14 @@ func KillProcessHandler(registry *adapter.Registry, router *routing.Router) http
 		sandboxID := chi.URLParam(r, "sandboxID")
 		processID := chi.URLParam(r, "processID")
 
-		for _, a := range registry.List() {
-			if err := a.KillProcess(r.Context(), sandboxID, processID); err == nil {
-				auditBackend(r, a.Name())
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
+		err := runSandboxOperationWithMiss(r.Context(), registry, sandboxID, func(a adapter.SandboxAdapter) error {
+			return a.KillProcess(r.Context(), sandboxID, processID)
+		}, isProcessOperationSandboxMiss)
+		if err != nil {
+			writeAdapterError(w, err, http.StatusInternalServerError)
+			return
 		}
-
-		writeError(w, http.StatusNotFound, "Sandbox '"+sandboxID+"' or process '"+processID+"' not found")
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
