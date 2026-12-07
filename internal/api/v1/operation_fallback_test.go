@@ -70,6 +70,13 @@ func TestOperations_StopAfterUncertainFailure(t *testing.T) {
 				w := httptest.NewRecorder()
 				operationHandler(route, reg)(w, req)
 				require.Equal(t, http.StatusInternalServerError, w.Code)
+				if route == "processes" {
+					require.Equal(t, 2, first.calls+second.calls)
+					backend := record.Snapshot().Backend
+					require.Contains(t, []string{first.Name(), second.Name()}, backend)
+					require.Equal(t, backend, attribution())
+					return
+				}
 				require.Equal(t, 1, first.calls+second.calls, "an uncertain operation must never be retried on another backend")
 				want := "first"
 				if second.calls == 1 {
@@ -190,7 +197,56 @@ func TestProcessOperations_PreserveAdapterStatus(t *testing.T) {
 				w := httptest.NewRecorder()
 				operationHandler(route, reg)(w, req)
 				require.Equal(t, code, w.Code, w.Body.String())
-				require.Equal(t, 1, a.calls+b.calls, "a process error cannot establish that the sandbox is absent")
+				wantCalls := 1
+				if route == "processes" {
+					wantCalls = 2
+				}
+				require.Equal(t, wantCalls, a.calls+b.calls)
+			})
+		}
+	}
+}
+
+func TestListProcesses_FallbackAfterBackendError(t *testing.T) {
+	for _, code := range []int{http.StatusNotFound, http.StatusBadGateway} {
+		for _, cancelRequest := range []bool{false, true} {
+			t.Run(fmt.Sprintf("status=%d/cancel=%t", code, cancelRequest), func(t *testing.T) {
+				reg := adapter.NewRegistry(unavailableRoutingStore{Store: sessionstore.NewMemory()}, time.Hour)
+				req := testWithChiParam(http.MethodGet, "/sandboxes/id/processes", "", map[string]string{"sandboxID": "id"})
+				ctx, cancel := context.WithCancel(req.Context())
+				defer cancel()
+				ctx, record := audit.WithRecord(ctx)
+				req, backend := metrics.TrackBackend(req.WithContext(ctx))
+				attempted := make([]string, 0, 2)
+				for _, name := range []string{"first", "second"} {
+					a := &operationOnlyAdapter{name: name}
+					a.operation = func() error {
+						attempted = append(attempted, name)
+						if len(attempted) == 1 {
+							if cancelRequest {
+								cancel()
+							}
+							return &statusError{status: code, msg: "backend unavailable"}
+						}
+						return nil
+					}
+					require.NoError(t, reg.Register(a))
+				}
+				w := httptest.NewRecorder()
+				v1.ListProcessesHandler(reg, nil)(w, req)
+				if cancelRequest {
+					require.Equal(t, http.StatusInternalServerError, w.Code)
+					require.Len(t, attempted, 1)
+					require.Empty(t, backend())
+					require.Empty(t, record.Snapshot().Backend)
+					return
+				}
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				require.JSONEq(t, `[]`, w.Body.String())
+				require.Len(t, attempted, 2)
+				require.NotEqual(t, attempted[0], attempted[1])
+				require.Equal(t, attempted[1], backend())
+				require.Equal(t, attempted[1], record.Snapshot().Backend)
 			})
 		}
 	}

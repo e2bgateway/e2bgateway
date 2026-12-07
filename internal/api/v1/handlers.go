@@ -1117,11 +1117,7 @@ func ListProcessesHandler(registry *adapter.Registry, router *routing.Router) ht
 	return func(w http.ResponseWriter, r *http.Request) {
 		sandboxID := chi.URLParam(r, "sandboxID")
 
-		var procs []*adapter.ProcessInfo
-		err := runSandboxOperationWithMiss(r.Context(), registry, sandboxID, func(a adapter.SandboxAdapter) (err error) {
-			procs, err = a.ListProcesses(r.Context(), sandboxID)
-			return err
-		}, isProcessOperationSandboxMiss)
+		procs, err := listSandboxProcesses(r.Context(), registry, sandboxID)
 		if err != nil {
 			writeAdapterError(w, err, http.StatusInternalServerError)
 			return

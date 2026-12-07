@@ -109,6 +109,47 @@ func isProcessOperationSandboxMiss(err error) bool {
 	return errors.Is(err, adapter.ErrSandboxNotFound)
 }
 
+// listSandboxProcesses tries remaining candidates when ownership is unknown.
+// Listing is read-only, so a candidate error does not prevent another lookup.
+func listSandboxProcesses(ctx context.Context, registry *adapter.Registry, id string) ([]*adapter.ProcessInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	owner, err := resolveAdapterForSandbox(ctx, registry, id)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err == nil {
+		return owner.ListProcesses(ctx, id)
+	}
+
+	var firstErr error
+	var failedBackend string
+	for _, candidate := range registry.List() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		procs, err := candidate.ListProcesses(ctx, id)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err == nil {
+			audit.Annotate(ctx, func(e *publicaudit.Event) { e.Backend = candidate.Name() })
+			metrics.SetBackend(ctx, candidate.Name())
+			return procs, nil
+		}
+		if firstErr == nil && !isProcessOperationSandboxMiss(err) {
+			firstErr, failedBackend = err, candidate.Name()
+		}
+	}
+	if firstErr != nil {
+		audit.Annotate(ctx, func(e *publicaudit.Event) { e.Backend = failedBackend })
+		metrics.SetBackend(ctx, failedBackend)
+		return nil, firstErr
+	}
+	return nil, sandboxNotFoundError{sandboxID: id}
+}
+
 const (
 	auditCreate  = "create"
 	auditFailure = "failure"
