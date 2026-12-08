@@ -119,6 +119,7 @@ func CreateSandboxHandlerWithCache(registry *adapter.Registry, router *routing.R
 			ClientID:        sandbox.ClientID,
 			EnvdVersion:     "0.1.0",
 			EnvdAccessToken: envdAccessToken,
+			Domain:          envdDomain,
 			SandboxDomain:   envdDomain,
 		}
 

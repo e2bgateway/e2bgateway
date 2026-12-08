@@ -1560,14 +1560,7 @@ e2bgateway/
 
 ## Appendix A: E2B SDK Compatibility Matrix
 
-| SDK | Version | Compatibility | Notes |
-|---|---|---|---|
-| e2b (Python) | >= 0.16 | Full | Primary target |
-| e2b-code-interpreter (Python) | >= 0.4 | Full | Code execution |
-| @e2b/cli (JS) | >= 0.1 | Full | CLI tools |
-| e2b (JS/TS) | >= 0.15 | Full | Primary target |
-| LangChain E2B integration | latest | Full | Via E2B SDK |
-| CrewAI sandbox tool | latest | Full | Via E2B SDK |
+The [SDK compatibility guide](../guides/sdk-compatibility.md) links to the generated version and capability matrix.
 
 ## Appendix B: Comparison with Related Work
 

@@ -509,6 +509,7 @@ func (s *Server) buildRouter() chi.Router {
 
 	r.Route("/v2", func(r chi.Router) {
 		// v2 Sandboxes
+		r.Post("/sandboxes", sandboxWrite(v1.CreateSandboxHandlerWithCache(s.registry, s.routeMgr, s.cfg.Server.EnvdDomain, s.sandboxCache)))
 		r.Get("/sandboxes", sandboxRead(v1.ListSandboxesHandlerV2(s.registry, s.routeMgr)))
 		r.Get("/sandboxes/{sandboxID}/logs", sandboxRead(v1.GetLogsHandler(s.registry, s.routeMgr)))
 		r.Get("/sandboxes/{sandboxID}/metrics", sandboxRead(v1.GetMetricsHandler(s.registry, s.routeMgr)))

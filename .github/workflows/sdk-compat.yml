@@ -1,0 +1,101 @@
+name: SDK compatibility
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    name: Resolve SDK versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Resolve stable versions on PyPI and npm
+        id: resolve
+        run: |
+          python hack/sdk-compat.py resolve > versions.json
+          echo "matrix=$(cat versions.json)" >> "$GITHUB_OUTPUT"
+
+  compatibility:
+    name: SDK (${{ matrix.language }}, ${{ matrix.track }})
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.versions.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        if: matrix.language == 'javascript'
+        with:
+          node-version: "22"
+      - name: Verify SDK and gateway wire contracts
+        env:
+          SDK_LANGUAGE: ${{ matrix.language }}
+          SDK_TRACK: ${{ matrix.track }}
+          SDK_VERSION: ${{ matrix.sdk }}
+          SDK_INTERPRETER_VERSION: ${{ matrix.interpreter }}
+        run: |
+          python hack/sdk-compat.py run --race --language "$SDK_LANGUAGE" --track "$SDK_TRACK" \
+            --sdk "$SDK_VERSION" --interpreter "$SDK_INTERPRETER_VERSION" --output tmp/sdk-result
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: sdk-${{ matrix.language }}-${{ matrix.track }}
+          path: tmp/sdk-result/
+
+  report:
+    name: SDK compatibility report
+    needs: [versions, compatibility]
+    if: ${{ !cancelled() && needs.versions.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        continue-on-error: true # The report marks missing results as failed.
+        with:
+          pattern: sdk-*
+          path: tmp/sdk-results
+      - name: Generate Markdown matrix
+        env:
+          SDK_MATRIX: ${{ needs.versions.outputs.matrix }}
+        run: |
+          printf '%s\n' "$SDK_MATRIX" > versions.json
+          status=0
+          python hack/sdk-compat.py report --plan versions.json --results tmp/sdk-results \
+            --output docs/sdk-compatibility-matrix.md || status=$?
+          cat docs/sdk-compatibility-matrix.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compatibility-report
+          path: |
+            docs/sdk-compatibility-matrix.md
+            versions.json
+          if-no-files-found: error

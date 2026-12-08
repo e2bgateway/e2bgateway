@@ -1,0 +1,53 @@
+name: SDK compatibility checks
+
+on:
+  pull_request:
+    branches: [main, master]
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sdk-compatibility:
+    uses: ./.github/workflows/sdk-compat.yml
+
+  publish-report:
+    name: Update SDK compatibility report branch
+    needs: sdk-compatibility
+    if: >-
+      !cancelled() && github.event_name == 'schedule' &&
+      github.repository == 'e2bgateway/e2bgateway' &&
+      (needs.sdk-compatibility.result == 'success' || needs.sdk-compatibility.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: sdk-compat-report
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: compatibility-report
+          path: ${{ runner.temp }}/sdk-report
+      - name: Publish the generated matrix
+        run: |
+          branch=sdk-compat-report
+          remote_ref="refs/heads/$branch"
+          report_ref=$(git ls-remote --heads origin "$remote_ref")
+          if [[ -n "$report_ref" ]]; then
+            git fetch origin "$remote_ref"
+            git switch -c "$branch" FETCH_HEAD
+          else
+            git switch -c "$branch"
+          fi
+          cp "$RUNNER_TEMP/sdk-report/docs/sdk-compatibility-matrix.md" docs/sdk-compatibility-matrix.md
+          git add -- docs/sdk-compatibility-matrix.md
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit --signoff -m 'docs: update SDK compatibility matrix'
+          git push origin "HEAD:$remote_ref"
