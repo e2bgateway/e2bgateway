@@ -17,11 +17,11 @@ A Go integration test starts the normal HTTP router on loopback. The mock adapte
 
 ## Configuration and security
 
-The job resolves exact versions from PyPI and npm before installation. Versions and result identifiers are validated before use. The fixture uses a disposable API key, ephemeral ports, and a synthetic domain. Fixture code and commands are checked against fixed strings. No shell runs inside the fixture. Wire diagnostics include status and response field names, with credentials excluded. Pull requests and tag builds use read-only compatibility jobs.
+The job resolves exact versions from PyPI and npm before installation. Versions and result identifiers are validated before use. The fixture uses a disposable API key, ephemeral ports, and a synthetic domain. Fixture code and commands are checked against fixed strings. No shell runs inside the fixture. Structured wire diagnostics include status and response field names. Captured Go test output can include mock response or frame content when an assertion fails. Pull requests and tag builds use read-only compatibility jobs.
 
 ## Observability and rollout
 
-Each matrix job uploads case results, sanitized wire diagnostics, and the resolved version audit. The report workflow writes a Markdown table to the run summary and uploads it as an artifact. Scheduled runs on the canonical repository publish the table under `docs/` on a dedicated report branch. The release job waits for the same compatibility workflow used on pull requests.
+Each matrix job uploads case results, captured Go test output, and the resolved version audit. The report workflow writes a Markdown table to the run summary and uploads it as an artifact. Scheduled runs on the canonical repository publish the table under `docs/` on a dedicated report branch. The release job waits for the same compatibility workflow used on pull requests.
 
 ## Testing strategy
 

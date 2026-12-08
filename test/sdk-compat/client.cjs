@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 const assert = require('node:assert/strict');
+const { findPackageJSON } = require('node:module');
 const { Sandbox, SandboxError, Template } = require('e2b');
 const { Sandbox: Interpreter } = require('@e2b/code-interpreter');
 
@@ -18,8 +19,9 @@ async function check(name, run) {
 
 async function main() {
   const versions = process.argv.slice(2);
-  const lock = require('./package-lock.json');
-  assert.deepEqual(['e2b', '@e2b/code-interpreter'].map(name => lock.packages[`node_modules/${name}`].version), versions);
+  const installed = ['e2b', '@e2b/code-interpreter'].map(name =>
+    require(findPackageJSON(name, __filename)).version);
+  assert.deepEqual(installed, versions);
   const options = { requestTimeoutMs: 5000 };
   let sandbox;
   if (!await check('create', async () => {

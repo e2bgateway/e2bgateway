@@ -28,5 +28,5 @@ For JavaScript use `--language javascript` and the npm versions from `versions.j
 ## Investigate an SDK update
 
 1. Open the failed SDK job and note the resolved package versions in the report.
-2. Download that job's artifact and inspect `result.json` for the failing case. `wire.jsonl` records request methods and paths, response statuses, SDK error types, and expected/actual create-response field names. It omits request/response values from the protocol assertions, including API keys and access tokens.
+2. Download that job's artifact and inspect `result.json` for the failing case. `wire.jsonl` records request methods and paths, response statuses, SDK error types, and expected/actual create-response field names. Failed protocol assertions can include mock response bodies or WebSocket frame contents in the captured Go test output. If the test subprocess times out, `wire.jsonl` contains any output captured before the timeout.
 3. Reproduce the exact pair locally. Check whether the SDK changed the path, status handling, or response schema. Update the gateway or test fixture as appropriate and rerun both version tracks.

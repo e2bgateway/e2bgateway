@@ -124,8 +124,16 @@ def run(args):
                        "-run=^TestSDKCompatibility", "./internal/server"]
             if args.race:
                 command.insert(2, "-race")
-            proc = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                                  text=True, encoding="utf-8", errors="replace", timeout=480)
+            try:
+                proc = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                      text=True, encoding="utf-8", errors="replace", timeout=480)
+            except subprocess.TimeoutExpired as error:
+                output = error.stdout or ""
+                if isinstance(output, bytes):
+                    output = output.decode("utf-8", errors="replace")
+                (args.output / "wire.jsonl").write_text(output, encoding="utf-8")
+                print(f"Go SDK compatibility test timed out after {error.timeout} seconds", file=sys.stderr)
+                return 1
             (args.output / "wire.jsonl").write_text(proc.stdout, encoding="utf-8")
             slot["cases"] = parse_output(proc.stdout)
             expected = set(SDK_CASES + PROTOCOL_CASES + ("response_field_guard",))
