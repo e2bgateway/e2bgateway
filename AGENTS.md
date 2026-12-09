@@ -416,6 +416,8 @@ make coverage          # Generate HTML coverage report
 
 **Examples smoke** (`.github/workflows/check.yml`): `python hack/examples-smoke.py --typescript` checks the 14-scenario Go, Python, and JavaScript matrix and runs examples against a local mock gateway. The job builds all Go examples and strictly compiles the three core TypeScript examples before running them against mock. The Python and JavaScript core examples use `--rest` in this job. Their SDK paths are exercised by the Kind E2E workflow.
 
+**SDK compatibility CI** (`.github/workflows/sdk-compat.yml`): Runs the two stable SDK versions for Python and JavaScript against the gateway with mock lifecycle state and a test-only envd fixture. Pull requests, weekly runs, and release tags use the same checks and generate a capability matrix. See the [SDK compatibility guide](docs/guides/sdk-compatibility.md).
+
 **CI E2E** (`.github/workflows/e2e.yml`): Runs Go, Python, JavaScript, and cURL examples against both agent-sandbox and opensandbox backends in Kind. Python/JS SDK data plane tests (ConnectRPC + Jupyter) enabled for both backends — the agent-sandbox job uses real pods with envd, the opensandbox job deploys the real OpenSandbox server (release-1.2.1) in-cluster via the upstream Helm umbrella chart (overrides in `test/kind-e2e/manifests/opensandbox/values-e2e.yaml`).
 
 ---
