@@ -35,6 +35,7 @@ import (
 	opensandboxadapter "github.com/e2bgateway/e2bgateway/internal/adapter/opensandbox"
 	"github.com/e2bgateway/e2bgateway/internal/api/dto"
 	v1 "github.com/e2bgateway/e2bgateway/internal/api/v1"
+	internalAudit "github.com/e2bgateway/e2bgateway/internal/audit"
 	"github.com/e2bgateway/e2bgateway/internal/auth"
 	"github.com/e2bgateway/e2bgateway/internal/cache"
 	"github.com/e2bgateway/e2bgateway/internal/config"
@@ -42,6 +43,7 @@ import (
 	"github.com/e2bgateway/e2bgateway/internal/routing"
 	gwmiddleware "github.com/e2bgateway/e2bgateway/internal/server/middleware"
 	"github.com/e2bgateway/e2bgateway/internal/sessionstore"
+	publicaudit "github.com/e2bgateway/e2bgateway/pkg/audit"
 )
 
 // shutdownTimeout bounds the graceful drain of the HTTP and HTTPS listeners.
@@ -63,6 +65,8 @@ type Server struct {
 	authMgr       *auth.Manager
 	routeMgr      *routing.Router
 	sessionStore  sessionstore.Store
+	auditManager  *internalAudit.Manager
+	auditRegistry *publicaudit.Registry
 	buildInfo     v1.BuildInfo
 
 	// Tiered read caches (issue #113). All nil when cache.tiered.enabled is
@@ -89,13 +93,18 @@ type Server struct {
 // Option customizes a Server at construction time.
 type Option func(*Server)
 
+// WithAuditRegistry installs compiled-in audit sink extensions.
+func WithAuditRegistry(registry *publicaudit.Registry) Option {
+	return func(s *Server) { s.auditRegistry = registry }
+}
+
 // WithBuildInfo sets the build metadata exposed by GET /versionz.
 func WithBuildInfo(info v1.BuildInfo) Option {
 	return func(s *Server) { s.buildInfo = info }
 }
 
 // New creates a new Server instance.
-func New(cfg *config.Config, opts ...Option) (*Server, error) {
+func New(cfg *config.Config, opts ...Option) (_ *Server, err error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("validating config: %w", err)
 	}
@@ -103,16 +112,18 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	for _, opt := range opts {
 		opt(s)
 	}
+	defer func() {
+		s.cleanupAuditOnError(err)
+	}()
 
 	// Load the HTTPS certificate before anything that can be slow or carry
 	// side effects (e.g. the session store's redis ping): a missing or
 	// invalid certificate must fail startup immediately.
-	if cfg.Server.HTTPS.Address != "" && cfg.Server.HTTPS.CertFile != "" && cfg.Server.HTTPS.KeyFile != "" {
-		reloader, reloadErr := newCertReloader(cfg.Server.HTTPS.CertFile, cfg.Server.HTTPS.KeyFile, cfg.Server.HTTPS.ReloadInterval)
-		if reloadErr != nil {
-			return nil, fmt.Errorf("loading HTTPS certificate: %w", reloadErr)
-		}
-		s.httpsReloader = reloader
+	if err := s.initHTTPS(); err != nil {
+		return nil, err
+	}
+	if s.auditManager, err = internalAudit.NewFromConfig(cfg.Audit, nil, s.auditRegistry); err != nil {
+		return nil, fmt.Errorf("initializing audit: %w", err)
 	}
 
 	// Shared data-plane session store (envd tokens + sandbox→backend routing).
@@ -182,6 +193,25 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	}
 
 	return s, nil
+}
+
+func (s *Server) initHTTPS() error {
+	cfg := s.cfg.Server.HTTPS
+	if cfg.Address == "" || cfg.CertFile == "" || cfg.KeyFile == "" {
+		return nil
+	}
+	reloader, err := newCertReloader(cfg.CertFile, cfg.KeyFile, cfg.ReloadInterval)
+	if err != nil {
+		return fmt.Errorf("loading HTTPS certificate: %w", err)
+	}
+	s.httpsReloader = reloader
+	return nil
+}
+
+func (s *Server) cleanupAuditOnError(err error) {
+	if err != nil && s.auditManager != nil {
+		_ = s.auditManager.Close(context.Background())
+	}
 }
 
 func (s *Server) initMetrics() {
@@ -322,6 +352,11 @@ func (s *Server) Stop(ctx context.Context) error {
 		_ = s.httpsServer.Shutdown(shutdownCtx)
 	}
 	err := s.httpServer.Shutdown(shutdownCtx)
+	if s.auditManager != nil {
+		if auditErr := s.auditManager.Close(ctx); err == nil {
+			err = auditErr
+		}
+	}
 
 	// Close the tiered cache's Redis client only after the drain: in-flight
 	// requests may still be reading L2 or broadcasting invalidations.
@@ -398,6 +433,9 @@ func (s *Server) buildRouter() chi.Router {
 	r.Use(gwmiddleware.RealIP)
 	r.Use(gwmiddleware.RequestLogger)
 	r.Use(gwmiddleware.Metrics(mpath))
+	if s.cfg.Audit.Enabled {
+		r.Use(gwmiddleware.AuditEvents(s.auditManager, mpath))
+	}
 	if s.cfg.Observability.OTel.Enabled {
 		r.Use(gwmiddleware.TraceRequests(mpath))
 	}
@@ -405,7 +443,6 @@ func (s *Server) buildRouter() chi.Router {
 	r.Use(gwmiddleware.CORS)
 	r.Use(gwmiddleware.Auth(s.authMgr))
 	r.Use(gwmiddleware.RateLimit(s.cfg.RateLimit))
-	r.Use(gwmiddleware.AuditLog)
 
 	// Health endpoints (no auth)
 	r.Get("/healthz", v1.HealthHandler)

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -284,6 +285,15 @@ func (a *Adapter) getOrCreateExecdClient(ctx context.Context, sandboxID string) 
 		ep, err = a.lifecycle.GetEndpoint(ctx, sandboxID, opensandbox.DefaultExecdPort, &useProxy)
 	}
 	if err != nil {
+		var apiErr *opensandbox.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			// A live sandbox without a Pod IP also returns 404. Only the
+			// lifecycle service's explicit missing-sandbox codes permit fallback.
+			switch apiErr.Response.Code {
+			case "DOCKER::SANDBOX_NOT_FOUND", "KUBERNETES::SANDBOX_NOT_FOUND":
+				return nil, endpointSandboxNotFoundError{sandboxID: sandboxID, cause: err}
+			}
+		}
 		return nil, fmt.Errorf("getting execd endpoint for sandbox %q: %w", sandboxID, err)
 	}
 
@@ -326,6 +336,18 @@ func (a *Adapter) getOrCreateExecdClient(ctx context.Context, sandboxID string) 
 	a.execdClients[sandboxID] = ec
 	return ec, nil
 }
+
+type endpointSandboxNotFoundError struct {
+	sandboxID string
+	cause     error
+}
+
+func (e endpointSandboxNotFoundError) Error() string {
+	return fmt.Sprintf("sandbox %q not found", e.sandboxID)
+}
+func (e endpointSandboxNotFoundError) Unwrap() error     { return e.cause }
+func (endpointSandboxNotFoundError) HTTPStatusCode() int { return http.StatusNotFound }
+func (endpointSandboxNotFoundError) Is(err error) bool   { return err == adapter.ErrSandboxNotFound }
 
 // Name returns the adapter name.
 func (a *Adapter) Name() string { return a.name }
@@ -596,15 +618,14 @@ func (a *Adapter) ExecuteCode(ctx context.Context, sandboxID string, req *adapte
 		return nil
 	})
 
-	exitCode := 0
 	if err != nil {
-		exitCode = 1
+		return nil, fmt.Errorf("running sandbox command: %w", err)
 	}
 
 	return &adapter.CodeExecutionResult{
 		Stdout:   stdout.String(),
 		Stderr:   stderr.String(),
-		ExitCode: exitCode,
+		ExitCode: 0,
 	}, nil
 }
 
@@ -663,15 +684,14 @@ func (a *Adapter) RunCommand(ctx context.Context, sandboxID string, req *adapter
 		return nil
 	})
 
-	exitCode := 0
 	if err != nil {
-		exitCode = 1
+		return nil, fmt.Errorf("running sandbox command: %w", err)
 	}
 
 	return &adapter.CommandResult{
 		Stdout:   stdout.String(),
 		Stderr:   stderr.String(),
-		ExitCode: exitCode,
+		ExitCode: 0,
 	}, nil
 }
 

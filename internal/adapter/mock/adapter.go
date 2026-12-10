@@ -572,7 +572,7 @@ func (a *Adapter) ListProcesses(_ context.Context, sandboxID string) ([]*adapter
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if _, ok := a.sandboxes[sandboxID]; !ok {
-		return nil, fmt.Errorf("sandbox %q not found", sandboxID)
+		return nil, adapter.ErrSandboxNotFound
 	}
 	return a.processes[sandboxID], nil
 }
@@ -581,7 +581,7 @@ func (a *Adapter) KillProcess(_ context.Context, sandboxID, processID string) er
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if _, ok := a.sandboxes[sandboxID]; !ok {
-		return fmt.Errorf("sandbox %q not found", sandboxID)
+		return adapter.ErrSandboxNotFound
 	}
 	procs := a.processes[sandboxID]
 	for i, p := range procs {
@@ -590,7 +590,7 @@ func (a *Adapter) KillProcess(_ context.Context, sandboxID, processID string) er
 			return nil
 		}
 	}
-	return fmt.Errorf("process %q not found", processID)
+	return fmt.Errorf("%w: %q", adapter.ErrProcessNotFound, processID)
 }
 
 func (a *Adapter) SendStdin(_ context.Context, sandboxID, processID string, _ string) error {

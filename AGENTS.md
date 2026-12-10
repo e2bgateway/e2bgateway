@@ -115,6 +115,12 @@ Defined in `internal/adapter/interface.go`. The core abstraction — all sandbox
 
 For template detail lookups, the gateway prefers managed templates across backends. A backend's synthetic compatibility result is returned only when no managed template matches.
 
+Process listing and termination use the resolved sandbox owner when available.
+When ownership is unknown, listing tries candidates until one succeeds or the
+request is canceled. If discovery is exhausted, it returns the first error other
+than a confirmed sandbox miss. Termination only tries another backend when the
+adapter returns `adapter.ErrSandboxNotFound`, which may be wrapped.
+
 ### Adapter Implementations
 
 | Adapter | Package | Description |
@@ -198,6 +204,12 @@ Scoped access tokens provide an additional layer of security for direct SDK-to-e
 ---
 
 ## Key Packages
+
+Audit events (#111): `pkg/audit` defines the public Event/Sink/Registry extension
+contract; `internal/audit` owns independent bounded queues and workers for
+stdout, rotating JSONL files, and webhook sinks. `audit.sinks.<name>.enabled`
+allows multiple outputs. Delivery is best effort (drop-oldest on overflow).
+See [audit guide](docs/guides/audit.md) for configuration and extension rules.
 
 | Package | Responsibility |
 |---|---|

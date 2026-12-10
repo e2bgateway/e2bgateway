@@ -43,7 +43,10 @@ const resultLabel = "result"
 
 // cacheLabel is the common label name identifying the cache instance on
 // tiered-cache metric families.
-const cacheLabel = "cache"
+const (
+	cacheLabel = "cache"
+	sinkLabel  = "sink"
+)
 
 // Sources provides live-read functions for gauge-style collectors evaluated
 // at scrape time.
@@ -64,6 +67,11 @@ type Metrics struct {
 	tokenFailures       *prometheus.CounterVec
 	warmPoolAcquire     *prometheus.CounterVec
 	tlsReloads          *prometheus.CounterVec
+	auditDropped        *prometheus.CounterVec
+	auditSampledOut     prometheus.Counter
+	auditWrites         *prometheus.CounterVec
+	auditDepth          *prometheus.GaugeVec
+	auditDuration       *prometheus.HistogramVec
 	rateLimitRejections prometheus.Counter
 
 	cacheL1Hits        *prometheus.CounterVec
@@ -161,13 +169,51 @@ func Init(cfg config.MetricsConfig, src Sources) *Metrics {
 		Namespace: ns, Name: "cache_l2_errors_total",
 		Help: "L2 (Redis) operation failures causing degradation, by cache instance.",
 	}, []string{cacheLabel})
+	m.auditDropped = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "audit_dropped_total", Help: "Audit events discarded per sink and reason."}, []string{sinkLabel, "reason"})
+	m.auditSampledOut = prometheus.NewCounter(prometheus.CounterOpts{Namespace: ns, Name: "audit_sampled_out_total", Help: "Audit events intentionally skipped by sampling before sink fanout."})
+	m.auditWrites = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "audit_events_total", Help: "Audit delivery outcomes per sink."}, []string{sinkLabel, "result"})
+	m.auditDepth = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: ns, Name: "audit_queue_depth", Help: "Pending audit events per sink."}, []string{sinkLabel})
+	m.auditDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: ns, Name: "audit_write_duration_seconds", Help: "Audit batch write latency.", Buckets: latencyBuckets}, []string{sinkLabel})
 
 	m.reg.MustRegister(m.httpRequests, m.httpDuration, m.lifecycle,
 		m.envdRequests, m.envdDuration, m.tokenFailures, m.warmPoolAcquire,
 		m.tlsReloads, m.rateLimitRejections, m.cacheL1Hits, m.cacheL2Hits, m.cacheMisses,
-		m.cacheInvalidations, m.cacheL2Errors, m)
+		m.cacheInvalidations, m.cacheL2Errors, m.auditDropped, m.auditSampledOut, m.auditWrites, m.auditDepth, m.auditDuration, m)
 	global.Store(m)
 	return m
+}
+
+// RecordAuditSampledOut counts intentional sampling skips before sink fanout.
+func RecordAuditSampledOut() {
+	if m := global.Load(); m != nil {
+		m.auditSampledOut.Inc()
+	}
+}
+
+// RecordAuditDrop accounts for audit events that cannot be delivered.
+func RecordAuditDrop(sink, reason string, n int) {
+	if m := Current(); m != nil {
+		m.auditDropped.WithLabelValues(sink, reason).Add(float64(n))
+	}
+}
+
+// ObserveAuditWrite records a completed batch write.
+func ObserveAuditWrite(sink string, n int, failed bool, duration time.Duration) {
+	if m := Current(); m != nil {
+		result := "success"
+		if failed {
+			result = "failure"
+		}
+		m.auditWrites.WithLabelValues(sink, result).Add(float64(n))
+		m.auditDuration.WithLabelValues(sink).Observe(duration.Seconds())
+	}
+}
+
+// SetAuditDepth updates the current per-sink pending queue size.
+func SetAuditDepth(sink string, n int) {
+	if m := Current(); m != nil {
+		m.auditDepth.WithLabelValues(sink).Set(float64(n))
+	}
 }
 
 // Describe implements prometheus.Collector for the scrape-time gauges.
