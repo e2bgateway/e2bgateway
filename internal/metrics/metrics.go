@@ -38,6 +38,13 @@ var latencyBuckets = []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10,
 // every gateway metric family.
 const backendLabel = "backend"
 
+const routeLabel = "route"
+
+const (
+	healthyLabel   = "healthy"
+	unhealthyLabel = "unhealthy"
+)
+
 // resultLabel is the common label name for operation outcomes.
 const resultLabel = "result"
 
@@ -58,6 +65,10 @@ type Metrics struct {
 	reg                 *prometheus.Registry
 	httpRequests        *prometheus.CounterVec
 	httpDuration        *prometheus.HistogramVec
+	httpBodyBytes       *prometheus.CounterVec
+	websocketActive     *prometheus.GaugeVec
+	healthTransitions   *prometheus.CounterVec
+	envdFailures        *prometheus.CounterVec
 	lifecycle           *prometheus.CounterVec
 	envdRequests        *prometheus.CounterVec
 	envdDuration        *prometheus.HistogramVec
@@ -106,12 +117,28 @@ func Init(cfg config.MetricsConfig, src Sources) *Metrics {
 	m.httpRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: ns, Name: "http_requests_total",
 		Help: "Total HTTP requests served by the gateway.",
-	}, []string{backendLabel, "route", "method", "status"})
+	}, []string{backendLabel, routeLabel, "method", "status"})
 	m.httpDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: ns, Name: "http_request_duration_seconds",
 		Help:    "HTTP request latency in seconds.",
 		Buckets: latencyBuckets,
-	}, []string{backendLabel, "route", "method"})
+	}, []string{backendLabel, routeLabel, "method"})
+	m.httpBodyBytes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: ns, Name: "http_body_bytes_total",
+		Help: "HTTP body bytes read by or written through the gateway HTTP handlers.",
+	}, []string{backendLabel, routeLabel, "direction"})
+	m.websocketActive = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: ns, Name: "websocket_active_connections",
+		Help: "Active gateway code execution WebSocket connections.",
+	}, []string{backendLabel})
+	m.healthTransitions = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: ns, Name: "backend_health_transitions_total",
+		Help: "Backend health state transitions observed by the routing health checker.",
+	}, []string{backendLabel, "to"})
+	m.envdFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: ns, Name: "envd_proxy_failures_total",
+		Help: "Gateway-side envd proxy failures by reason.",
+	}, []string{backendLabel, "reason"})
 	m.lifecycle = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: ns, Name: "sandbox_lifecycle_total",
 		Help: "Sandbox lifecycle operations by backend, operation and result.",
@@ -162,7 +189,17 @@ func Init(cfg config.MetricsConfig, src Sources) *Metrics {
 		Help: "L2 (Redis) operation failures causing degradation, by cache instance.",
 	}, []string{cacheLabel})
 
-	m.reg.MustRegister(m.httpRequests, m.httpDuration, m.lifecycle,
+	// Expose a zero baseline for configured backends so increase() can
+	// observe the first health transition after the initial scrape.
+	if src.BackendHealth != nil {
+		for backend := range src.BackendHealth() {
+			m.healthTransitions.WithLabelValues(backend, healthyLabel)
+			m.healthTransitions.WithLabelValues(backend, unhealthyLabel)
+			m.websocketActive.WithLabelValues(backend)
+		}
+	}
+	m.reg.MustRegister(m.httpRequests, m.httpDuration, m.httpBodyBytes, m.websocketActive,
+		m.healthTransitions, m.envdFailures, m.lifecycle,
 		m.envdRequests, m.envdDuration, m.tokenFailures, m.warmPoolAcquire,
 		m.tlsReloads, m.rateLimitRejections, m.cacheL1Hits, m.cacheL2Hits, m.cacheMisses,
 		m.cacheInvalidations, m.cacheL2Errors, m)
@@ -232,6 +269,50 @@ func ObserveHTTP(backend, route, method string, status int, dur time.Duration) {
 	method = normalizeMethod(method)
 	m.httpRequests.WithLabelValues(backend, route, method, strconv.Itoa(status)).Inc()
 	m.httpDuration.WithLabelValues(backend, route, method).Observe(dur.Seconds())
+}
+
+// RecordHTTPBodyBytes records bytes observed by the HTTP middleware.
+func RecordHTTPBodyBytes(backend, route string, read, written int64) {
+	m := Current()
+	if m == nil {
+		return
+	}
+	if read > 0 {
+		m.httpBodyBytes.WithLabelValues(backend, route, "request").Add(float64(read))
+	}
+	if written > 0 {
+		m.httpBodyBytes.WithLabelValues(backend, route, "response").Add(float64(written))
+	}
+}
+
+// TrackWebSocketConnection increments the active connection gauge and returns
+// a function to call once the connection closes.
+func TrackWebSocketConnection(backend string) func() {
+	if m := Current(); m != nil {
+		gauge := m.websocketActive.WithLabelValues(backend)
+		gauge.Inc()
+		return gauge.Dec
+	}
+	return func() {}
+}
+
+// RecordBackendHealthTransition counts a transition to the given health state.
+func RecordBackendHealthTransition(backend string, healthy bool) {
+	if m := Current(); m != nil {
+		to := unhealthyLabel
+		if healthy {
+			to = healthyLabel
+		}
+		m.healthTransitions.WithLabelValues(backend, to).Inc()
+	}
+}
+
+// RecordEnvdProxyFailure records a gateway failure using a fixed reason supplied
+// by the proxy handler.
+func RecordEnvdProxyFailure(backend, reason string) {
+	if m := Current(); m != nil {
+		m.envdFailures.WithLabelValues(backend, reason).Inc()
+	}
 }
 
 // normalizeMethod bounds the cardinality of the method label. The metrics

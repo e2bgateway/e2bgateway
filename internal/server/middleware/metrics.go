@@ -15,7 +15,9 @@
 package middleware
 
 import (
+	"io"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -23,7 +25,7 @@ import (
 	"github.com/e2bgateway/e2bgateway/internal/metrics"
 )
 
-// Metrics records request counts and latency into the gateway's Prometheus
+// Metrics records request counts, latency and body bytes into the gateway's Prometheus
 // registry. It is a no-op when metrics are disabled. The configured scrape
 // path (observability.metrics.path; defaults to "/metrics" when empty) is
 // not recorded to avoid self-noise.
@@ -42,14 +44,38 @@ func Metrics(scrapePath string) func(http.Handler) http.Handler {
 				return
 			}
 			r, backend := metrics.TrackBackend(r)
+			var body bodyCounter
+			if r.Body != nil && r.Body != http.NoBody {
+				body.ReadCloser = r.Body
+				r.Body = &body
+			}
 			start := time.Now()
 			ww := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 			defer func() {
-				metrics.ObserveHTTP(backend(), requestRoute(r), r.Method, ww.status, time.Since(start))
+				name, route := backend(), requestRoute(r)
+				metrics.ObserveHTTP(name, route, r.Method, ww.status, time.Since(start))
+				written := ww.bytesWritten
+				if r.Method == http.MethodHead {
+					written = 0 // net/http can accept Write calls while suppressing the body.
+				}
+				metrics.RecordHTTPBodyBytes(name, route, body.bytesRead.Load(), written)
 			}()
 			next.ServeHTTP(ww, r)
 		})
 	}
+}
+
+// bodyCounter observes the streaming body without reading ahead. The proxy's
+// transport may read it from another goroutine.
+type bodyCounter struct {
+	io.ReadCloser
+	bytesRead atomic.Int64
+}
+
+func (b *bodyCounter) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.bytesRead.Add(int64(n))
+	return n, err
 }
 
 // requestRoute uses the router's bounded template instead of the raw URL.

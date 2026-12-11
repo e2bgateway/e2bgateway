@@ -300,7 +300,7 @@ observability:
     endpoint: "otel-collector:4317"
 ```
 
-Gateway self-metrics are exposed by `internal/metrics` on the main HTTP port. `observability.metrics.path` and `observability.metrics.prefix` default to `/metrics` and `e2bgw`. HTTP metrics record the selected backend and route pattern. The Redis session store is probed on each scrape. Enable OpenTelemetry for HTTP server spans, sandbox creation adapter spans, and envd proxy client spans. The Helm chart offers opt-in dashboard, ServiceMonitor, and PrometheusRule resources. See the [observability guide](docs/guides/observability.md) for the full metric list and setup.
+Gateway self-metrics are exposed by `internal/metrics` on the main HTTP port. `observability.metrics.path` and `observability.metrics.prefix` default to `/metrics` and `e2bgw`. HTTP metrics record the selected backend and route pattern. Gateway metrics also cover HTTP body bytes, active code execution WebSockets, envd proxy failure reasons, and backend health transitions. The Redis session store is probed on each scrape. Enable OpenTelemetry for HTTP server spans, sandbox creation adapter spans, and envd proxy client spans. The Helm chart offers opt-in dashboard, ServiceMonitor, and PrometheusRule resources. See the [observability guide](docs/guides/observability.md) for the full metric list and setup.
 
 **Important**: Viper lowercases all map keys, so adapter factories check both camelCase and lowercase variants when parsing `config` maps.
 

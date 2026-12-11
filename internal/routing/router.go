@@ -25,6 +25,7 @@ import (
 
 	"github.com/e2bgateway/e2bgateway/internal/adapter"
 	"github.com/e2bgateway/e2bgateway/internal/config"
+	"github.com/e2bgateway/e2bgateway/internal/metrics"
 )
 
 var logger *zap.Logger
@@ -136,6 +137,7 @@ func (r *Router) checkAllBackends(timeout time.Duration) {
 			}
 			if bh.consecutiveFails >= threshold {
 				if bh.healthy {
+					metrics.RecordBackendHealthTransition(a.Name(), false)
 					logger.Warn("backend became unhealthy",
 						zap.String("backend", a.Name()),
 						zap.Error(err),
@@ -152,6 +154,7 @@ func (r *Router) checkAllBackends(timeout time.Duration) {
 			}
 			if bh.consecutiveOK >= threshold {
 				if !bh.healthy {
+					metrics.RecordBackendHealthTransition(a.Name(), true)
 					logger.Info("backend recovered",
 						zap.String("backend", a.Name()),
 					)
