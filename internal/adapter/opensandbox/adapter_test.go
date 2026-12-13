@@ -613,8 +613,48 @@ func TestGetEnvdEndpoint_SignedMode(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+func TestRunCommand_PropagatesProxyFailure(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"code":"BACKEND_RESPONSE_FAILED","message":"backend unavailable"}`))
+	}))
+	defer upstream.Close()
+	a := &Adapter{execdClients: map[string]*opensandbox.ExecdClient{"test": opensandbox.NewExecdClient(upstream.URL, "")}}
+	result, err := a.RunCommand(context.Background(), "test", &adapter.CommandRequest{Command: "true"})
+	if err == nil || result != nil {
+		t.Fatalf("expected proxy failure, got result=%+v err=%v", result, err)
+	}
+}
+
 // getOrCreateExecdClient tests (token + headers passthrough)
 // ---------------------------------------------------------------------------
+
+func TestGetOrCreateExecdClient_EndpointErrors(t *testing.T) {
+	for _, signed := range []bool{false, true} {
+		for _, code := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusBadGateway} {
+			t.Run(fmt.Sprintf("signed=%v/status=%d", signed, code), func(t *testing.T) {
+				upstream := &opensandbox.APIError{StatusCode: code, RequestID: "request-id", Response: opensandbox.ErrorResponse{Code: "DOCKER::SANDBOX_NOT_FOUND"}}
+				lifecycle := &mockLifecycleClient{
+					getEndpointFn:       func(context.Context, string, int, *bool) (*opensandbox.Endpoint, error) { return nil, upstream },
+					getSignedEndpointFn: func(context.Context, string, int, int64) (*opensandbox.Endpoint, error) { return nil, upstream },
+				}
+				a := &Adapter{lifecycle: lifecycle, useSignedEndpoint: signed, execdClients: make(map[string]*opensandbox.ExecdClient)}
+				client, err := a.getOrCreateExecdClient(t.Context(), "missing")
+				require.Nil(t, client)
+				require.ErrorIs(t, err, upstream)
+				var statusErr interface{ HTTPStatusCode() int }
+				if code == http.StatusNotFound {
+					require.ErrorAs(t, err, &statusErr)
+					require.Equal(t, http.StatusNotFound, statusErr.HTTPStatusCode())
+					require.ErrorIs(t, err, adapter.ErrSandboxNotFound)
+				} else {
+					require.False(t, errors.As(err, &statusErr))
+				}
+				require.Empty(t, a.execdClients)
+			})
+		}
+	}
+}
 
 // mockExecdServer is a minimal fake execd server that records received headers.
 type mockExecdServer struct {

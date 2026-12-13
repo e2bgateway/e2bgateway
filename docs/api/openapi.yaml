@@ -494,6 +494,12 @@ paths:
                   $ref: "#/components/schemas/ProcessInfo"
         "404":
           $ref: "#/components/responses/NotFound"
+        default:
+          description: Backend operation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /sandboxes/{sandboxID}/commands/{processID}/kill:
     parameters:
@@ -509,6 +515,12 @@ paths:
           description: Process killed
         "404":
           $ref: "#/components/responses/NotFound"
+        default:
+          description: Backend operation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /sandboxes/{sandboxID}/commands/{processID}/input:
     parameters:

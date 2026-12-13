@@ -181,6 +181,23 @@ type Template struct {
 
 // --- Request/Response Types ---
 
+// ErrSandboxNotFound marks a confirmed sandbox miss before an operation starts.
+// Generic endpoint or process 404s do not satisfy this contract.
+var ErrSandboxNotFound = sandboxNotFoundError{}
+
+type sandboxNotFoundError struct{}
+
+func (sandboxNotFoundError) Error() string       { return "sandbox not found" }
+func (sandboxNotFoundError) HTTPStatusCode() int { return 404 }
+
+// ErrProcessNotFound indicates that the sandbox exists but the process does not.
+var ErrProcessNotFound = processNotFoundError{}
+
+type processNotFoundError struct{}
+
+func (processNotFoundError) Error() string       { return "process not found" }
+func (processNotFoundError) HTTPStatusCode() int { return 404 }
+
 // ErrUnsupported is returned by adapters for operations their backend cannot
 // perform. It carries HTTP 501 so handlers mapping errors via the
 // HTTPStatusCode contract respond with Not Implemented. Wrap it with %w and a
