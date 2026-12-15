@@ -120,10 +120,8 @@ def run(args):
                                          install=args.environment is None)
             env = {**os.environ, "SDK_COMPAT_CLIENT": str(client), "SDK_COMPAT_EXECUTABLE": executable,
                    "SDK_COMPAT_VERSIONS": " ".join(versions)}
-            command = ["go", "test", "-json", "-tags=sdkcompat", "-count=1", "-timeout=90s",
+            command = ["go", "test", "-race", "-json", "-tags=sdkcompat", "-count=1", "-timeout=90s",
                        "-run=^TestSDKCompatibility", "./internal/server"]
-            if args.race:
-                command.insert(2, "-race")
             try:
                 proc = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
                                       text=True, encoding="utf-8", errors="replace", timeout=480)
@@ -143,6 +141,32 @@ def run(args):
         (args.output / "result.json").write_text(json.dumps(slot, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(slot, indent=2))
     return 0 if slot["passed"] else 1
+
+
+def load_plan(path):
+    plan = json.loads(path.read_text(encoding="utf-8"))["include"]
+    expected_slots = {(language, track) for language in PACKAGES for track in TRACKS}
+    if len(plan) != len(expected_slots) or {(s["language"], s["track"]) for s in plan} != expected_slots:
+        raise ValueError("Expected the two SDK version tracks in both languages")
+    if any(not isinstance(slot[key], str) or not VERSION.fullmatch(slot[key])
+           for slot in plan for key in ("sdk", "interpreter")):
+        raise ValueError("SDK versions in the matrix must be exact stable releases")
+    return plan
+
+
+def version_changes(previous_path, current_path):
+    current = load_plan(current_path)
+    if not previous_path.exists():
+        return []
+    previous = {(slot["language"], slot["track"]): slot for slot in load_plan(previous_path)}
+    changes = []
+    for slot in current:
+        language, track = slot["language"], slot["track"]
+        old = previous[language, track]
+        for key, package in zip(("sdk", "interpreter"), PACKAGES[language], strict=True):
+            if old[key] != slot[key]:
+                changes.append(f"{language} {track} {package}: {old[key]} -> {slot[key]}")
+    return changes
 
 
 def report(plan, results_dir, output):
@@ -186,7 +210,9 @@ def main():
     job.add_argument("--interpreter", required=True)
     job.add_argument("--output", type=Path, required=True)
     job.add_argument("--environment", type=lambda path: Path(path).resolve(), help="Reuse an installed SDK environment")
-    job.add_argument("--race", action="store_true", help="Run the gateway harness with Go race detection")
+    versions = commands.add_parser("version-changes")
+    versions.add_argument("--previous", type=Path, required=True)
+    versions.add_argument("--current", type=Path, required=True)
     summary = commands.add_parser("report")
     summary.add_argument("--plan", type=Path, required=True)
     summary.add_argument("--results", type=Path, required=True)
@@ -197,11 +223,11 @@ def main():
     if args.command == "resolve":
         print(json.dumps({"include": resolve()}, separators=(",", ":")))
         return 0
-    plan = json.loads(args.plan.read_text(encoding="utf-8"))["include"]
-    expected_slots = {(language, track) for language in PACKAGES for track in TRACKS}
-    if len(plan) != len(expected_slots) or {(s["language"], s["track"]) for s in plan} != expected_slots:
-        raise ValueError("Expected the two SDK version tracks in both languages")
-    return 0 if report(plan, args.results, args.output) else 1
+    if args.command == "version-changes":
+        for change in version_changes(args.previous, args.current):
+            print(change)
+        return 0
+    return 0 if report(load_plan(args.plan), args.results, args.output) else 1
 
 
 if __name__ == "__main__":

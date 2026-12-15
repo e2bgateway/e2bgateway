@@ -20,7 +20,7 @@ Run pinned official SDK clients against the gateway HTTP router with repeatable 
 ## Integration
 
 - Run the reusable workflow on PRs, weekly and on demand. Gate publishing from `release.yml` on it.
-- Upload per-job diagnostics and publish the scheduled Markdown report to the report branch.
+- Upload per-job diagnostics and publish the scheduled Markdown report and version snapshot to the report branch. Emit Actions notices for changes since the previous publication.
 
 ## Documentation
 

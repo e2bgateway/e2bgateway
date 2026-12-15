@@ -6,13 +6,36 @@ const { findPackageJSON } = require('node:module');
 const { Sandbox, SandboxError, Template } = require('e2b');
 const { Sandbox: Interpreter } = require('@e2b/code-interpreter');
 
+class CommandOutputMismatch extends Error {
+  constructor(actual, expected, tokens) {
+    super('Unexpected fixture command output');
+    this.name = 'CommandOutputMismatch';
+    this.actual = actual.map(value => commandOutputPreview(value, tokens));
+    this.expected = expected;
+  }
+}
+
+function commandOutputPreview(value, tokens) {
+  if (typeof value === 'number') return value;
+  if (typeof value !== 'string') return null;
+  for (const token of tokens) {
+    if (token) value = value.replaceAll(token, '[redacted]');
+  }
+  return value.length > 120 ? `${value.slice(0, 120)}…` : value;
+}
+
 async function check(name, run) {
   try {
     const status = (await run()) ?? 'pass';
     console.log(JSON.stringify({ case: name, status }));
     return true;
   } catch (error) {
-    console.log(JSON.stringify({ case: name, status: 'fail', detail: error.name }));
+    const failure = { case: name, status: 'fail', detail: error.name };
+    if (error instanceof CommandOutputMismatch) {
+      failure.expected = error.expected;
+      failure.actual = error.actual;
+    }
+    console.log(JSON.stringify(failure));
     return false;
   }
 }
@@ -46,7 +69,15 @@ async function main() {
     }));
     results.push(await check('commands', async () => {
       const { stdout, stderr, exitCode } = await sandbox.commands.run('printf compat', { ...options, timeoutMs: 5000 });
-      assert.deepEqual([stdout, stderr, exitCode], ['compat', '', 0]);
+      const actual = [stdout, stderr, exitCode];
+      const expected = ['compat', '', 0];
+      try {
+        assert.deepEqual(actual, expected);
+      } catch {
+        throw new CommandOutputMismatch(actual, expected, [
+          process.env.E2B_API_KEY, sandbox.envdAccessToken, sandbox.trafficAccessToken,
+        ]);
+      }
     }));
     results.push(await check('pty', async () => {
       const output = [];

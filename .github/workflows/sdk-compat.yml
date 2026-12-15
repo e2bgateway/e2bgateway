@@ -20,6 +20,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Test the SDK compatibility harness
+        run: python -m unittest discover -s hack -p test_sdk_compat.py
       - name: Resolve stable versions on PyPI and npm
         id: resolve
         run: |
@@ -55,7 +57,7 @@ jobs:
           SDK_VERSION: ${{ matrix.sdk }}
           SDK_INTERPRETER_VERSION: ${{ matrix.interpreter }}
         run: |
-          python hack/sdk-compat.py run --race --language "$SDK_LANGUAGE" --track "$SDK_TRACK" \
+          python hack/sdk-compat.py run --language "$SDK_LANGUAGE" --track "$SDK_TRACK" \
             --sdk "$SDK_VERSION" --interpreter "$SDK_INTERPRETER_VERSION" --output tmp/sdk-result
       - uses: actions/upload-artifact@v7
         if: always()

@@ -17,6 +17,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"maps"
@@ -143,7 +144,16 @@ func TestSDKCompatibility(t *testing.T) {
 			var connectStatus atomic.Int32
 			gateway := compatGateway(t, mutate, &connectStatus)
 			command := os.Getenv("SDK_COMPAT_EXECUTABLE")
-			cmd := exec.CommandContext(t.Context(), command, append([]string{client}, versions...)...)
+			// Reserve time to drain output and report a stalled child before the test timeout.
+			deadline, ok := t.Deadline()
+			if !ok {
+				deadline = time.Now().Add(90 * time.Second)
+			}
+			deadline = deadline.Add(-2 * time.Second)
+			ctx, cancel := context.WithDeadline(t.Context(), deadline)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, command, append([]string{client}, versions...)...)
+			cmd.WaitDelay = time.Second
 			cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 				return strings.HasPrefix(strings.ToUpper(entry), "E2B_")
 			})
@@ -152,6 +162,7 @@ func TestSDKCompatibility(t *testing.T) {
 				"NO_PROXY=127.0.0.1")
 			output, err := cmd.CombinedOutput()
 			t.Logf("SDK results:\n%s", output)
+			require.NoError(t, ctx.Err(), "SDK client did not finish before its deadline")
 			if mutate {
 				var exit *exec.ExitError
 				require.ErrorAs(t, err, &exit)

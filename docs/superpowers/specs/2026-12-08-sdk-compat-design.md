@@ -21,7 +21,7 @@ The job resolves exact versions from PyPI and npm before installation. Versions 
 
 ## Observability and rollout
 
-Each matrix job uploads case results, captured Go test output, and the resolved version audit. The report workflow writes a Markdown table to the run summary and uploads it as an artifact. Scheduled runs on the canonical repository publish the table under `docs/` on a dedicated report branch. The release job waits for the same compatibility workflow used on pull requests.
+Each matrix job uploads case results, captured Go test output, and the resolved version audit. The report workflow writes a Markdown table to the run summary and uploads it as an artifact. Scheduled runs on the canonical repository publish the table and its version snapshot under `docs/` on a dedicated report branch. After the first publication establishes the baseline, the job emits Actions notices for version changes relative to the previous published snapshot. The release job waits for the same compatibility workflow used on pull requests.
 
 ## Testing strategy
 
