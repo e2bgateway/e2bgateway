@@ -1134,6 +1134,35 @@ paths:
   # v2 Sandboxes
   # ---------------------------------------------------------
   /v2/sandboxes:
+    post:
+      tags: [v2 Sandboxes]
+      operationId: createSandboxV2
+      summary: Create a new sandbox
+      description: Provisions a new sandbox on the selected backend.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SandboxCreateRequest"
+      responses:
+        "201":
+          description: Sandbox created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxCreateResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
     get:
       tags: [v2 Sandboxes]
       operationId: listSandboxesV2
@@ -1759,6 +1788,12 @@ components:
         envdAccessToken:
           type: string
           description: Short-lived token for direct envd communication
+        domain:
+          type: string
+          description: Sandbox domain used by the E2B SDK
+        sandboxDomain:
+          type: string
+          description: Legacy alias of domain
 
     SandboxInfo:
       type: object

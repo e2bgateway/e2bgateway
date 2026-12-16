@@ -236,6 +236,16 @@ func TestOpenAPIContract(t *testing.T) {
 	}
 	sbx := map[string]string{"sandboxID": created.SandboxID}
 
+	var createdV2 struct {
+		SandboxID string `json:"sandboxID"`
+	}
+	mustUnmarshal(t, c.callJSON("POST", "/v2/sandboxes", nil, nil,
+		map[string]any{"templateID": "base", "timeout": 300}), &createdV2)
+	if createdV2.SandboxID == "" || createdV2.SandboxID == created.SandboxID {
+		t.Fatal("v2 create did not return a distinct sandboxID")
+	}
+	c.call("DELETE", "/sandboxes/{sandboxID}", map[string]string{"sandboxID": createdV2.SandboxID}, nil, "", nil)
+
 	c.call("GET", "/sandboxes", nil, nil, "", nil)
 	c.call("GET", "/v2/sandboxes", nil, map[string]string{"limit": "10"}, "", nil)
 	c.call("GET", "/sandboxes/{sandboxID}", sbx, nil, "", nil)

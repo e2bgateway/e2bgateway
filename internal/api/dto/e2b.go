@@ -34,9 +34,9 @@ type SandboxCreateRequest struct {
 }
 
 // SandboxCreateResponse is the E2B response for sandbox creation.
-// The E2B SDK reads sandboxDomain to construct the envd ConnectRPC URL:
+// The E2B SDK reads domain to construct the envd ConnectRPC URL:
 //
-//	https://{port}-{sandboxID}.{sandboxDomain}
+//	https://{port}-{sandboxID}.{domain}
 //
 // envdAccessToken authenticates SDK→envd requests; trafficAccessToken is
 // an optional additional token the SDK forwards on every envd call.
@@ -47,7 +47,8 @@ type SandboxCreateResponse struct {
 	ClientID           string `json:"clientID"`
 	EnvdVersion        string `json:"envdVersion"`
 	EnvdAccessToken    string `json:"envdAccessToken,omitempty"`
-	SandboxDomain      string `json:"sandboxDomain,omitempty"`
+	Domain             string `json:"domain,omitempty"`
+	SandboxDomain      string `json:"sandboxDomain,omitempty"` // Legacy field.
 	TrafficAccessToken string `json:"trafficAccessToken,omitempty"`
 }
 

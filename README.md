@@ -81,6 +81,8 @@ See the [full architecture design](docs/design/README.md) for details.
 
 ## API Compatibility
 
+See the [SDK compatibility guide](docs/guides/sdk-compatibility.md) for the tested versions and capabilities.
+
 E2BGateway implements the complete E2B REST API:
 
 - `POST/GET/DELETE /api/v1/sandboxes` — Sandbox lifecycle
