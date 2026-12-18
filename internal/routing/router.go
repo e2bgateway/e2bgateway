@@ -17,6 +17,7 @@ package routing
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,8 +53,9 @@ type Router struct {
 	healthMu     sync.RWMutex
 	stopHealth   chan struct{}
 
-	// Weighted round-robin state
+	// Load-balancing state
 	rrCounter atomic.Uint64
+	latencies backendLatencies
 }
 
 type backendHealth struct {
@@ -182,9 +184,14 @@ func (r *Router) SelectBackend(ctx context.Context, req *RoutingRequest) (string
 		return backend, nil
 	}
 
-	// Try weighted round-robin if configured
-	if r.cfg.Strategy == "weighted" {
-		if backend, ok := r.tryWeightedRoundRobin(); ok {
+	// Try the configured load-balancing strategy.
+	switch r.cfg.Strategy {
+	case "weighted":
+		if backend, ok := r.rotate(r.healthyWeightedCandidates(false)); ok {
+			return backend, nil
+		}
+	case "latency-based":
+		if backend, ok := r.tryLatencyBased(); ok {
 			return backend, nil
 		}
 	}
@@ -246,47 +253,40 @@ func (r *Router) tryStrategies(req *RoutingRequest) (string, bool) {
 	return "", false
 }
 
-// tryWeightedRoundRobin selects a backend using weighted round-robin.
-func (r *Router) tryWeightedRoundRobin() (string, bool) {
-	// Collect healthy backends with weights from rules
-	type weightedBackend struct {
-		name   string
-		weight int
-	}
-
-	var backends []weightedBackend
-	totalWeight := 0
-
+// healthyWeightedCandidates returns one slot per eligible weighted rule. For
+// latency-based routing, an unconfigured pool defaults to all healthy backends.
+func (r *Router) healthyWeightedCandidates(allIfUnconfigured bool) []string {
+	var backends []string
+	configured := false
 	for _, strategy := range r.cfg.Strategies {
 		if strategy.Name != "weighted" {
 			continue
 		}
 		for _, rule := range strategy.Rules {
-			if r.isHealthy(rule.Backend) {
-				if _, ok := r.registry.Get(rule.Backend); ok {
-					weight := 1 // default weight
-					backends = append(backends, weightedBackend{name: rule.Backend, weight: weight})
-					totalWeight += weight
-				}
+			configured = true
+			if _, ok := r.registry.Get(rule.Backend); ok && r.isHealthy(rule.Backend) {
+				backends = append(backends, rule.Backend)
 			}
 		}
 	}
+	if configured || !allIfUnconfigured {
+		return backends
+	}
+	for _, a := range r.registry.List() {
+		if r.isHealthy(a.Name()) {
+			backends = append(backends, a.Name())
+		}
+	}
+	slices.Sort(backends) // Registry.List iterates an unordered map.
+	return backends
+}
 
+func (r *Router) rotate(backends []string) (string, bool) {
 	if len(backends) == 0 {
 		return "", false
 	}
-
-	// Select using counter modulo
-	counter := r.rrCounter.Add(1)
-	idx := int(counter) % totalWeight
-	for _, b := range backends {
-		idx -= b.weight
-		if idx < 0 {
-			return b.name, true
-		}
-	}
-
-	return backends[0].name, true
+	idx := r.rrCounter.Add(1) % uint64(len(backends))
+	return backends[idx], true
 }
 
 // tryFailover iterates through the failover chain.

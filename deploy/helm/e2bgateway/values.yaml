@@ -212,7 +212,7 @@ config:
   routing:
     defaultBackend: agent-sandbox
     # One of: static | template-based | weighted | priority
-    strategy: static
+    strategy: static # static | template-based | weighted | priority | latency-based
 
   observability:
     otel:

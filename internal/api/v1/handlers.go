@@ -89,12 +89,14 @@ func CreateSandboxHandlerWithCache(registry *adapter.Registry, router *routing.R
 			Metadata:   dtoReq.Metadata,
 		}
 
+		started := time.Now()
 		sandbox, err := createSandbox(r.Context(), a, req)
 		if err != nil {
 			metrics.RecordLifecycle(backendName, "create", "error")
 			writeAdapterError(w, err, http.StatusInternalServerError)
 			return
 		}
+		router.ObserveCreateLatency(backendName, time.Since(started))
 		metrics.RecordLifecycle(backendName, "create", "success")
 
 		if sbxCache != nil {
