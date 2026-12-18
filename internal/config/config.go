@@ -121,7 +121,7 @@ type RedisConfig struct {
 // RoutingConfig defines request routing settings.
 type RoutingConfig struct {
 	DefaultBackend string            `mapstructure:"defaultBackend"`
-	Strategy       string            `mapstructure:"strategy"` // static, template-based, weighted, priority
+	Strategy       string            `mapstructure:"strategy"` // static, template-based, weighted, priority, latency-based
 	Strategies     []RoutingStrategy `mapstructure:"strategies"`
 	HealthCheck    HealthCheckConfig `mapstructure:"healthCheck"`
 	Failover       FailoverConfig    `mapstructure:"failover"`
