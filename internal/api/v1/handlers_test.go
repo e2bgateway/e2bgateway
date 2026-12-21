@@ -62,6 +62,77 @@ func setupTestRouter() (*adapter.Registry, *routing.Router) {
 	return reg, r
 }
 
+type createOutcomeAdapter struct {
+	adapter.SandboxAdapter
+	name  string
+	err   error
+	calls int
+}
+
+func (a *createOutcomeAdapter) Name() string { return a.name }
+
+func (a *createOutcomeAdapter) CreateSandbox(ctx context.Context, req *adapter.CreateSandboxRequest) (*adapter.Sandbox, error) {
+	a.calls++
+	if a.err != nil {
+		return nil, a.err
+	}
+	return a.SandboxAdapter.CreateSandbox(ctx, req)
+}
+
+func TestCreateSandboxLatencyFailure(t *testing.T) {
+	tests := []struct {
+		name         string
+		createErr    error
+		canceled     bool
+		wantStatus   int
+		wantFallback bool
+	}{
+		{name: "backend error", createErr: errors.New("fixture create failed"), wantStatus: http.StatusInternalServerError, wantFallback: true},
+		{name: "unavailable", createErr: &statusError{status: http.StatusServiceUnavailable}, wantStatus: http.StatusServiceUnavailable, wantFallback: true},
+		{name: "invalid request", createErr: &statusError{status: http.StatusBadRequest}, wantStatus: http.StatusBadRequest},
+		{name: "canceled request", createErr: context.Canceled, canceled: true, wantStatus: http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fast := &createOutcomeAdapter{name: "fast", err: tt.createErr}
+			slow := &createOutcomeAdapter{name: "slow", SandboxAdapter: mockadapter.New(nil)}
+			reg := adapter.NewRegistry(sessionstore.NewMemory(), time.Hour)
+			require.NoError(t, reg.Register(fast))
+			require.NoError(t, reg.Register(slow))
+			router := routing.NewRouter(config.RoutingConfig{
+				Strategy:   "latency-based",
+				Strategies: []config.RoutingStrategy{{Name: "weighted", Rules: []config.RoutingRule{{Backend: "slow"}, {Backend: "fast"}}}},
+			}, reg)
+			t.Cleanup(router.Stop)
+			router.ObserveCreateLatency("fast", time.Millisecond)
+			router.ObserveCreateLatency("slow", 20*time.Millisecond)
+			handler := v1.CreateSandboxHandler(reg, router, "")
+			create := func(ctx context.Context) int {
+				res := httptest.NewRecorder()
+				handler.ServeHTTP(res, httptest.NewRequestWithContext(ctx, http.MethodPost, "/sandboxes", strings.NewReader(`{"templateID":"base"}`)))
+				return res.Code
+			}
+
+			firstCtx := t.Context()
+			if tt.canceled {
+				ctx, cancel := context.WithCancel(firstCtx)
+				cancel()
+				firstCtx = ctx
+			}
+			require.Equal(t, tt.wantStatus, create(firstCtx))
+			require.Equal(t, 1, fast.calls)
+			require.Zero(t, slow.calls, "do not retry a failed create")
+			if tt.wantFallback {
+				require.Equal(t, http.StatusCreated, create(t.Context()), "the failed score must no longer dominate selection")
+				require.Equal(t, 1, slow.calls)
+			} else {
+				require.Equal(t, tt.wantStatus, create(t.Context()))
+				require.Equal(t, 2, fast.calls, "request-specific errors must not invalidate samples")
+			}
+		})
+	}
+}
+
 type failingDownloadAdapter struct {
 	adapter.SandboxAdapter
 	content string

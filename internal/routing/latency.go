@@ -19,7 +19,10 @@ import (
 	"time"
 )
 
-const latencySampleTTL = time.Minute
+const (
+	latencyBasedStrategy = "latency-based"
+	latencySampleTTL     = time.Minute
+)
 
 type latencySample struct {
 	ewma       time.Duration
@@ -76,12 +79,23 @@ func (l *backendLatencies) fastest(candidates []string, now time.Time) []string 
 // ObserveCreateLatency records latency for a successful adapter creation call.
 // It is independent of whether Prometheus metrics are enabled.
 func (r *Router) ObserveCreateLatency(backend string, elapsed time.Duration) {
-	if r.cfg.Strategy != "latency-based" || elapsed < 0 {
+	if r.cfg.Strategy != latencyBasedStrategy || elapsed < 0 {
 		return
 	}
 	if _, ok := r.registry.Get(backend); ok {
 		r.latencies.observe(backend, elapsed, time.Now())
 	}
+}
+
+// InvalidateCreateLatency discards a score after a backend creation failure.
+// The next unmatched create uses weighted rotation until fresh samples exist.
+func (r *Router) InvalidateCreateLatency(backend string) {
+	if r.cfg.Strategy != latencyBasedStrategy {
+		return
+	}
+	r.latencies.mu.Lock()
+	defer r.latencies.mu.Unlock()
+	delete(r.latencies.samples, backend)
 }
 
 func (r *Router) tryLatencyBased() (string, bool) {

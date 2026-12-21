@@ -230,7 +230,7 @@ func (r *Router) tryLoadBalancing(creating bool) (string, bool) {
 	switch {
 	case r.cfg.Strategy == "weighted":
 		return r.rotate(r.healthyWeightedCandidates(false))
-	case creating && r.cfg.Strategy == "latency-based":
+	case creating && r.cfg.Strategy == latencyBasedStrategy:
 		return r.tryLatencyBased()
 	default:
 		return "", false

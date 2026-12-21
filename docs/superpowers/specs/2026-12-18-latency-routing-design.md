@@ -17,7 +17,7 @@ Weighted round-robin apportions work without knowing which backend provisions sa
 
 ## 3. Architecture
 
-The create handler measures the successful `CreateSandbox` adapter call at the existing backend lifecycle telemetry site. This avoids mixing envd streaming latency or gateway overhead into the provisioning signal and does not depend on Prometheus scraping. Each router owns a lock-protected EWMA per backend with alpha 0.2. A sample expires after one minute; the first new sample starts a fresh average. Until every eligible healthy backend has a fresh sample, use weighted round-robin over those candidates. Once warmed, choose the lowest EWMA and use round-robin to break exact ties. No adapter interface changes.
+The create handler measures the successful `CreateSandbox` adapter call at the existing backend lifecycle telemetry site. This avoids mixing envd streaming latency or gateway overhead into the provisioning signal and does not depend on Prometheus scraping. Each router owns a lock-protected EWMA per backend with alpha 0.2. A sample expires after one minute. A create error classified as HTTP 5xx with an active request context invalidates the score immediately, because a backend can pass a health probe without being able to create a sandbox. HTTP 4xx and canceled or expired request contexts do not invalidate scores. The first observation after expiry or invalidation starts a fresh average. Until every eligible healthy backend has a fresh sample, use weighted round-robin over those candidates. Once warmed, choose the lowest EWMA and use round-robin to break exact ties. No adapter interface changes.
 
 ## 4. API Surface
 
@@ -37,7 +37,7 @@ Use the existing per-backend HTTP request count and duration for `POST /sandboxe
 
 ## 8. Testing Strategy
 
-Cover cold start, EWMA behavior, expiry, health, failover, explicit routes, non-create selection, and concurrent reads/writes. Compare `weighted` and `latency-based` over HTTP with two delayed mock adapters.
+Cover cold start, EWMA behavior, expiry, health, failover, explicit routes, non-create selection, and concurrent reads/writes. Verify that backend creation failures re-enable weighted rotation without retrying the failed request. Compare `weighted` and `latency-based` over HTTP with two delayed mock adapters.
 
 ## 9. Migration / Rollout
 
