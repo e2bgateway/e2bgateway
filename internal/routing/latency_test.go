@@ -49,7 +49,7 @@ func TestLatencyRoutingWithoutWeightedRules(t *testing.T) {
 	r := NewRouter(config.RoutingConfig{Strategy: "latency-based"}, reg)
 	t.Cleanup(r.Stop)
 	selectName := func() string {
-		name, err := r.SelectBackend(t.Context(), &RoutingRequest{})
+		name, err := r.SelectBackendForCreate(t.Context(), &RoutingRequest{})
 		require.NoError(t, err)
 		return name
 	}
@@ -75,7 +75,7 @@ func TestLatencyRoutingWithRulesAndFailover(t *testing.T) {
 	r.ObserveCreateLatency("west", 40*time.Millisecond)
 	r.ObserveCreateLatency("spare", time.Millisecond)
 	selectName := func(req RoutingRequest) string {
-		name, err := r.SelectBackend(t.Context(), &req)
+		name, err := r.SelectBackendForCreate(t.Context(), &req)
 		require.NoError(t, err)
 		return name
 	}
@@ -101,15 +101,47 @@ func TestLatencyRoutingConcurrent(t *testing.T) {
 		workers.Go(func() {
 			for range 100 {
 				r.ObserveCreateLatency("east", time.Millisecond)
-				name, err := r.SelectBackend(t.Context(), &RoutingRequest{})
+				name, err := r.SelectBackendForCreate(t.Context(), &RoutingRequest{})
 				if err != nil || name != "east" {
-					t.Errorf("SelectBackend = %q, %v; want east", name, err)
+					t.Errorf("SelectBackendForCreate = %q, %v; want east", name, err)
 					return
 				}
 			}
 		})
 	}
 	workers.Wait()
+}
+
+func TestLatencyRoutingDoesNotAffectNonCreateSelection(t *testing.T) {
+	tests := []struct {
+		name     string
+		failover config.FailoverConfig
+		want     string
+	}{
+		{name: "default", want: "west"},
+		{name: "failover chain", failover: config.FailoverConfig{Enabled: true, Chain: []string{"spare", "west"}}, want: "spare"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := NewRouter(config.RoutingConfig{
+				Strategy:       "latency-based",
+				DefaultBackend: "west",
+				Failover:       tt.failover,
+			}, latencyTestRegistry(t))
+			t.Cleanup(r.Stop)
+			checkFallback := func() {
+				name, err := r.SelectBackend(t.Context(), &RoutingRequest{})
+				require.NoError(t, err)
+				require.Equal(t, tt.want, name)
+			}
+
+			checkFallback() // No scores: do not use the creation warmup rotation.
+			r.ObserveCreateLatency("east", time.Millisecond)
+			r.ObserveCreateLatency("west", 20*time.Millisecond)
+			r.ObserveCreateLatency("spare", 30*time.Millisecond)
+			checkFallback() // Fresh scores must not replace the legacy fallback.
+		})
+	}
 }
 
 func latencyTestRegistry(t *testing.T) *adapter.Registry {

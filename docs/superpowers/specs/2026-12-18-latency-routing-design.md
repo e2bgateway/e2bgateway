@@ -29,7 +29,7 @@ Opt in using `routing.strategy: latency-based`. Configured `weighted` rules prov
 
 ## 6. Security Considerations
 
-Samples use registered backend names and gateway-measured timings, not caller-provided timings or labels. The policy does not bypass explicit routes or alter authentication, session scoping, or affinity.
+Samples use registered backend names and gateway-measured timings, not caller-provided timings or labels. Only the creation entry point can apply latency scores. WebSocket adapter selection and token validation keep their existing behavior, including when the sandbox-to-backend mapping is missing. The policy does not bypass explicit routes or alter authentication, session scoping, or affinity.
 
 ## 7. Observability
 
@@ -37,7 +37,7 @@ Use the existing per-backend HTTP request count and duration for `POST /sandboxe
 
 ## 8. Testing Strategy
 
-Cover cold start, EWMA behavior, expiry, health, failover, explicit routes, and concurrent reads/writes. Compare `weighted` and `latency-based` over HTTP with two delayed mock adapters.
+Cover cold start, EWMA behavior, expiry, health, failover, explicit routes, non-create selection, and concurrent reads/writes. Compare `weighted` and `latency-based` over HTTP with two delayed mock adapters.
 
 ## 9. Migration / Rollout
 

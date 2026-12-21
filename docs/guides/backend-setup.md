@@ -454,7 +454,7 @@ routing:
 
 Each replica tracks an exponentially weighted moving average (EWMA) of **successful sandbox creation calls** per backend. The newest duration contributes 20% to an existing average. Until each healthy candidate has a fresh sample, the router uses the weighted rotation to collect samples. An idle backend's sample expires after one minute, allowing it to be sampled again. With all candidates sampled, the lowest EWMA wins; equal scores use the rotation. If no eligible backend is healthy, the existing failover and default routing rules apply. Backend failures are not retried automatically.
 
-This strategy measures provisioning time, not envd streaming latency, queue depth, or active sandbox count. It works with metrics disabled and does not reroute existing sandboxes. `least-connections` is not implemented by this change.
+This strategy measures provisioning time, not envd streaming latency, queue depth, or active sandbox count. It works with metrics disabled and applies only when creating a sandbox. Requests for existing sandboxes, including WebSocket requests, do not use creation latency even if the sandbox-to-backend mapping is missing. `least-connections` is not implemented by this change.
 
 ### Priority
 

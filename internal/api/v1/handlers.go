@@ -64,7 +64,7 @@ func CreateSandboxHandlerWithCache(registry *adapter.Registry, router *routing.R
 		}
 
 		// Select backend
-		backendName, err := router.SelectBackend(r.Context(), &routing.RoutingRequest{
+		backendName, err := router.SelectBackendForCreate(r.Context(), &routing.RoutingRequest{
 			TemplateID: dtoReq.TemplateID,
 		})
 		if err != nil {

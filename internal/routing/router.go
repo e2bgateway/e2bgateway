@@ -169,8 +169,18 @@ func (r *Router) checkAllBackends(timeout time.Duration) {
 	}
 }
 
-// SelectBackend chooses a backend adapter based on the routing configuration.
-func (r *Router) SelectBackend(ctx context.Context, req *RoutingRequest) (string, error) {
+// SelectBackend applies the existing routing and fallback rules without
+// considering sandbox creation latency. It does not establish sandbox ownership.
+func (r *Router) SelectBackend(_ context.Context, req *RoutingRequest) (string, error) {
+	return r.selectBackend(req, false)
+}
+
+// SelectBackendForCreate places a new sandbox, allowing the latency-based strategy.
+func (r *Router) SelectBackendForCreate(_ context.Context, req *RoutingRequest) (string, error) {
+	return r.selectBackend(req, true)
+}
+
+func (r *Router) selectBackend(req *RoutingRequest, creating bool) (string, error) {
 	// Try strategy-specific routing first
 	if backend, ok := r.tryStrategies(req); ok {
 		if r.isHealthy(backend) {
@@ -184,16 +194,8 @@ func (r *Router) SelectBackend(ctx context.Context, req *RoutingRequest) (string
 		return backend, nil
 	}
 
-	// Try the configured load-balancing strategy.
-	switch r.cfg.Strategy {
-	case "weighted":
-		if backend, ok := r.rotate(r.healthyWeightedCandidates(false)); ok {
-			return backend, nil
-		}
-	case "latency-based":
-		if backend, ok := r.tryLatencyBased(); ok {
-			return backend, nil
-		}
+	if backend, ok := r.tryLoadBalancing(creating); ok {
+		return backend, nil
 	}
 
 	// Try priority/failover chain
@@ -222,6 +224,17 @@ func (r *Router) SelectBackend(ctx context.Context, req *RoutingRequest) (string
 	}
 
 	return "", fmt.Errorf("no backend available")
+}
+
+func (r *Router) tryLoadBalancing(creating bool) (string, bool) {
+	switch {
+	case r.cfg.Strategy == "weighted":
+		return r.rotate(r.healthyWeightedCandidates(false))
+	case creating && r.cfg.Strategy == "latency-based":
+		return r.tryLatencyBased()
+	default:
+		return "", false
+	}
 }
 
 // tryStrategies iterates through configured strategies.
