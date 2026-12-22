@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/MicahParks/keyfunc/v3 v3.9.2
-	github.com/alibaba/OpenSandbox/sdks/sandbox/go v1.3.0
+	github.com/alibaba/OpenSandbox/sdks/sandbox/go v1.3.1
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/go-chi/chi/v5 v5.5.0
