@@ -419,21 +419,42 @@ Glob patterns (`*`) are supported in template names.
 
 ### Weighted
 
-Distributes traffic across backends by percentage weights. Useful for gradual migrations or cost balancing.
+Distributes new sandboxes predictably rather than reacting to latency. Use it for a fixed traffic split or migration. Each rule under `name: weighted` contributes one slot in the rotation; repeating a backend gives it more slots.
 
 ```yaml
 routing:
   strategy: weighted
   strategies:
-    - name: weighted-split
+    - name: weighted
       rules:
-        - backend: "e2b-cloud"
-          # 70% of traffic
-        - backend: "agent-sandbox"
-          # 30% of traffic
+        - backend: e2b-cloud
+        - backend: e2b-cloud
+        - backend: agent-sandbox
 ```
 
-> **Note:** Weights are specified as integer ratios (e.g. 70/30) that are normalized to 100%.
+### Latency-based
+
+Use `latency-based` when several backends can serve the same templates and you want faster sandbox provisioning rather than a fixed traffic split. Explicit tenant or template rules still take precedence. For unmatched requests, the router chooses among healthy backends in `weighted` rules, or among all healthy registered backends when no such rules are defined.
+
+```yaml
+routing:
+  strategy: latency-based
+  strategies:
+    - name: weighted
+      rules:
+        - backend: sandbox-east
+        - backend: sandbox-west
+  healthCheck:
+    interval: 10s
+    timeout: 5s
+  failover:
+    enabled: true
+    chain: [sandbox-east, sandbox-west]
+```
+
+Each replica tracks an exponentially weighted moving average (EWMA) of **successful sandbox creation calls** per backend. The newest duration contributes 20% to an existing average. Until each healthy candidate has a fresh sample, the router uses the weighted rotation to collect samples. An idle backend's sample expires after one minute, allowing it to be sampled again. With all candidates sampled, the lowest EWMA wins; equal scores use the rotation. If no eligible backend is healthy, the existing failover and default routing rules apply. A creation error classified as HTTP 5xx clears that backend's score if the request context is still active, so subsequent creates resume weighted rotation rather than favoring a backend that may still pass health probes. HTTP 4xx errors and canceled or expired request contexts leave scores unchanged. The failed request itself is not retried.
+
+This strategy measures provisioning time, not envd streaming latency, queue depth, or active sandbox count. It works with metrics disabled and applies only when creating a sandbox. Requests for existing sandboxes, including WebSocket requests, do not use creation latency even if the sandbox-to-backend mapping is missing. `least-connections` is not implemented by this change.
 
 ### Priority
 

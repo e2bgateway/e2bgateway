@@ -88,7 +88,8 @@ func resolveAdapter(w http.ResponseWriter, r *http.Request, registry *adapter.Re
 			writeAdapterError(w, err, http.StatusInternalServerError)
 			return nil, err
 		}
-		// Fallback to router if sandbox is not yet mapped (e.g., initial connect).
+		// Preserve the existing fallback for unmapped sandboxes. Creation
+		// latency must not change which adapter validates access here.
 		backendName, rerr := router.SelectBackend(r.Context(), &routing.RoutingRequest{})
 		if rerr != nil {
 			writeError(w, http.StatusServiceUnavailable, rerr.Error())

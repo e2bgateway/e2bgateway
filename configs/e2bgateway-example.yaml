@@ -188,7 +188,9 @@ rateLimit:
 
 routing:
   defaultBackend: "agent-sandbox"
-  strategy: "template-based"
+  strategy: "template-based" # static | template-based | weighted | priority | latency-based
+  # latency-based uses successful sandbox create times; weighted rules scope
+  # the candidates (all registered backends when there are no weighted rules).
   strategies:
     - name: "tenant-static"
       rules:

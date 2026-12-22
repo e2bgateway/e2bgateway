@@ -17,6 +17,7 @@ package routing
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,8 +53,9 @@ type Router struct {
 	healthMu     sync.RWMutex
 	stopHealth   chan struct{}
 
-	// Weighted round-robin state
+	// Load-balancing state
 	rrCounter atomic.Uint64
+	latencies backendLatencies
 }
 
 type backendHealth struct {
@@ -167,8 +169,18 @@ func (r *Router) checkAllBackends(timeout time.Duration) {
 	}
 }
 
-// SelectBackend chooses a backend adapter based on the routing configuration.
-func (r *Router) SelectBackend(ctx context.Context, req *RoutingRequest) (string, error) {
+// SelectBackend applies the existing routing and fallback rules without
+// considering sandbox creation latency. It does not establish sandbox ownership.
+func (r *Router) SelectBackend(_ context.Context, req *RoutingRequest) (string, error) {
+	return r.selectBackend(req, false)
+}
+
+// SelectBackendForCreate places a new sandbox, allowing the latency-based strategy.
+func (r *Router) SelectBackendForCreate(_ context.Context, req *RoutingRequest) (string, error) {
+	return r.selectBackend(req, true)
+}
+
+func (r *Router) selectBackend(req *RoutingRequest, creating bool) (string, error) {
 	// Try strategy-specific routing first
 	if backend, ok := r.tryStrategies(req); ok {
 		if r.isHealthy(backend) {
@@ -182,11 +194,8 @@ func (r *Router) SelectBackend(ctx context.Context, req *RoutingRequest) (string
 		return backend, nil
 	}
 
-	// Try weighted round-robin if configured
-	if r.cfg.Strategy == "weighted" {
-		if backend, ok := r.tryWeightedRoundRobin(); ok {
-			return backend, nil
-		}
+	if backend, ok := r.tryLoadBalancing(creating); ok {
+		return backend, nil
 	}
 
 	// Try priority/failover chain
@@ -215,6 +224,17 @@ func (r *Router) SelectBackend(ctx context.Context, req *RoutingRequest) (string
 	}
 
 	return "", fmt.Errorf("no backend available")
+}
+
+func (r *Router) tryLoadBalancing(creating bool) (string, bool) {
+	switch {
+	case r.cfg.Strategy == "weighted":
+		return r.rotate(r.healthyWeightedCandidates(false))
+	case creating && r.cfg.Strategy == latencyBasedStrategy:
+		return r.tryLatencyBased()
+	default:
+		return "", false
+	}
 }
 
 // tryStrategies iterates through configured strategies.
@@ -246,47 +266,40 @@ func (r *Router) tryStrategies(req *RoutingRequest) (string, bool) {
 	return "", false
 }
 
-// tryWeightedRoundRobin selects a backend using weighted round-robin.
-func (r *Router) tryWeightedRoundRobin() (string, bool) {
-	// Collect healthy backends with weights from rules
-	type weightedBackend struct {
-		name   string
-		weight int
-	}
-
-	var backends []weightedBackend
-	totalWeight := 0
-
+// healthyWeightedCandidates returns one slot per eligible weighted rule. For
+// latency-based routing, an unconfigured pool defaults to all healthy backends.
+func (r *Router) healthyWeightedCandidates(allIfUnconfigured bool) []string {
+	var backends []string
+	configured := false
 	for _, strategy := range r.cfg.Strategies {
 		if strategy.Name != "weighted" {
 			continue
 		}
 		for _, rule := range strategy.Rules {
-			if r.isHealthy(rule.Backend) {
-				if _, ok := r.registry.Get(rule.Backend); ok {
-					weight := 1 // default weight
-					backends = append(backends, weightedBackend{name: rule.Backend, weight: weight})
-					totalWeight += weight
-				}
+			configured = true
+			if _, ok := r.registry.Get(rule.Backend); ok && r.isHealthy(rule.Backend) {
+				backends = append(backends, rule.Backend)
 			}
 		}
 	}
+	if configured || !allIfUnconfigured {
+		return backends
+	}
+	for _, a := range r.registry.List() {
+		if r.isHealthy(a.Name()) {
+			backends = append(backends, a.Name())
+		}
+	}
+	slices.Sort(backends) // Registry.List iterates an unordered map.
+	return backends
+}
 
+func (r *Router) rotate(backends []string) (string, bool) {
 	if len(backends) == 0 {
 		return "", false
 	}
-
-	// Select using counter modulo
-	counter := r.rrCounter.Add(1)
-	idx := int(counter) % totalWeight
-	for _, b := range backends {
-		idx -= b.weight
-		if idx < 0 {
-			return b.name, true
-		}
-	}
-
-	return backends[0].name, true
+	idx := r.rrCounter.Add(1) % uint64(len(backends))
+	return backends[idx], true
 }
 
 // tryFailover iterates through the failover chain.

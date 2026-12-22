@@ -165,7 +165,9 @@ Shared rules in `internal/adapter/warmpool.go`: warm pool IDs are K8s-name compa
 
 `internal/routing/router.go` — backend selection with health checking:
 
-**Strategy order**: template-based → weighted round-robin → priority/failover chain → default → first healthy → any
+**Strategy order**: explicit template/tenant rules → configured weighted or latency-based strategy → priority/failover chain → default → first healthy → any
+
+For new sandbox creation only, `routing.strategy: latency-based` prefers the healthy candidate with the lowest per-replica EWMA of successful sandbox creation times. It falls back to weighted rotation when any candidate has no fresh sample. See the [routing guide](docs/guides/backend-setup.md#latency-based).
 
 Background goroutine pings backends; unhealthy backends are skipped after threshold consecutive failures.
 
@@ -291,7 +293,7 @@ rateLimit:
   defaultRPM: 60
 
 routing:
-  strategy: static                    # static | template-based | weighted-round-robin | priority-chain
+  strategy: static                    # static | template-based | weighted | priority | latency-based
   defaultBackend: my-sandbox
 
 observability:

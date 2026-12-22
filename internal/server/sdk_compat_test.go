@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -72,7 +73,10 @@ func compatGateway(t *testing.T, mutate bool, connectStatus *atomic.Int32) *http
 	require.NoError(t, s.registry.Register(&compatAdapter{SandboxAdapter: base, endpoint: upstream.URL}))
 	s.routeMgr = routing.NewRouter(cfg.Routing, s.registry)
 	router := s.buildRouter()
+	var handlers sync.WaitGroup
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlers.Add(1)
+		defer handlers.Done()
 		if r.Method == http.MethodPost && (r.URL.Path == "/sandboxes" || r.URL.Path == "/v2/sandboxes") {
 			compatCreateResponse(t, router, w, r, mutate)
 			return
@@ -87,7 +91,13 @@ func compatGateway(t *testing.T, mutate bool, connectStatus *atomic.Int32) *http
 		}
 		t.Logf("wire %s %s -> %d", r.Method, r.URL.Path, status.status)
 	}))
-	t.Cleanup(gateway.Close)
+	t.Cleanup(func() {
+		gateway.Close()
+		// Close drains normal HTTP requests, not hijacked WebSockets. The
+		// client closes those sockets; wait for their final wire logs before
+		// testing.T is torn down. All handlers have entered before Close returns.
+		handlers.Wait()
+	})
 	return gateway
 }
 

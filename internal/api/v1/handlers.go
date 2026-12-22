@@ -64,7 +64,7 @@ func CreateSandboxHandlerWithCache(registry *adapter.Registry, router *routing.R
 		}
 
 		// Select backend
-		backendName, err := router.SelectBackend(r.Context(), &routing.RoutingRequest{
+		backendName, err := router.SelectBackendForCreate(r.Context(), &routing.RoutingRequest{
 			TemplateID: dtoReq.TemplateID,
 		})
 		if err != nil {
@@ -89,12 +89,17 @@ func CreateSandboxHandlerWithCache(registry *adapter.Registry, router *routing.R
 			Metadata:   dtoReq.Metadata,
 		}
 
+		started := time.Now()
 		sandbox, err := createSandbox(r.Context(), a, req)
 		if err != nil {
+			if r.Context().Err() == nil && adapterErrorStatus(err, http.StatusInternalServerError) >= http.StatusInternalServerError {
+				router.InvalidateCreateLatency(backendName)
+			}
 			metrics.RecordLifecycle(backendName, "create", "error")
 			writeAdapterError(w, err, http.StatusInternalServerError)
 			return
 		}
+		router.ObserveCreateLatency(backendName, time.Since(started))
 		metrics.RecordLifecycle(backendName, "create", "success")
 
 		if sbxCache != nil {
@@ -1709,18 +1714,21 @@ func isNotFoundStatus(err error) bool {
 	return apierrors.IsNotFound(err) || (errors.As(err, &statusErr) && statusErr.HTTPStatusCode() == http.StatusNotFound)
 }
 
+func adapterErrorStatus(err error, fallbackStatus int) int {
+	var statusErr httpStatusError
+	if errors.As(err, &statusErr) {
+		status := statusErr.HTTPStatusCode()
+		if status >= http.StatusBadRequest && status <= 599 {
+			return status
+		}
+	}
+	return fallbackStatus
+}
+
 // writeAdapterError preserves a valid status supplied by an adapter. Server-side
 // errors use a generic message so backend details and credentials are not leaked.
 func writeAdapterError(w http.ResponseWriter, err error, fallbackStatus int) {
-	status := fallbackStatus
-	var statusErr httpStatusError
-	if errors.As(err, &statusErr) {
-		candidate := statusErr.HTTPStatusCode()
-		if candidate >= http.StatusBadRequest && candidate <= 599 {
-			status = candidate
-		}
-	}
-
+	status := adapterErrorStatus(err, fallbackStatus)
 	message := err.Error()
 	if status >= http.StatusInternalServerError {
 		message = http.StatusText(status)
